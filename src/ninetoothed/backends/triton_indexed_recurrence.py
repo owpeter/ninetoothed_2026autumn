@@ -2,7 +2,9 @@
 
 An arranged terminal output defines the program grid. Other tensor accesses
 must name source coordinates explicitly; intermediate arrays have bounded
-static shapes. This leaves the existing inferred reduction schedules intact.
+static shapes. ``pass_options`` may explicitly raise ``max_block_elements``
+from 4096 up to a hard limit of 65536 for larger tensor-core tiles.
+This leaves the existing inferred reduction schedules intact.
 """
 from dataclasses import replace
 from math import prod
@@ -19,6 +21,14 @@ class TritonIndexedRecurrence(Pass):
     default_enabled = False
 
     def run(self, program, context):
+        options = dict(context.pass_options.get(self.name, {}))
+        unknown = options.keys() - {"max_block_elements"}
+        if unknown:
+            raise ValueError(f"Unknown indexed recurrence options: {sorted(unknown)}.")
+        max_block_elements = options.get("max_block_elements", 4096)
+        if (isinstance(max_block_elements, bool) or not isinstance(max_block_elements, int)
+                or not 1 <= max_block_elements <= 65536):
+            raise ValueError("Indexed recurrence max_block_elements must be an integer in [1, 65536].")
         if context.resolved_target.backend != Target.TRITON:
             raise ValueError("Indexed recurrence requires Triton.")
         if len(program.blocks) != 1:
@@ -44,7 +54,7 @@ class TritonIndexedRecurrence(Pass):
                 shape = tuple(int(str(d)) for d in value.type.shape)
             except ValueError as exc:
                 raise ValueError("Indexed recurrence needs static intermediate shapes.") from exc
-            if len(shape) > 2 or any(d < 1 or d & (d - 1) for d in shape) or prod(shape) > 4096:
+            if len(shape) > 2 or any(d < 1 or d & (d - 1) for d in shape) or prod(shape) > max_block_elements:
                 raise ValueError("Indexed recurrence intermediate exceeds its block budget.")
 
         def walk(region):
@@ -74,5 +84,5 @@ class TritonIndexedRecurrence(Pass):
         if values[terminal.operands[0]].type.shape != values[anchor].type.shape:
             raise ValueError("Indexed recurrence needs a matching terminal tile.")
         schedule = dict(program.metadata.get("schedule", {}))
-        schedule["indexed_recurrence"] = {"enabled": True, "anchor": anchor}
+        schedule["indexed_recurrence"] = {"enabled": True, "anchor": anchor, "max_block_elements": max_block_elements}
         return replace(program, metadata=dict(program.metadata) | {"schedule": schedule})

@@ -152,3 +152,49 @@ def test_indexed_scalar_branch_broadcasts_zero_result(device):
     kernel(x,enabled,out)
     expected = x*enabled[:,None]*6
     torch.testing.assert_close(out,expected,atol=0,rtol=0)
+
+
+def large_arrangement(x,out):
+    return x,out.tile((128,128))
+
+
+def large_application(x,out):
+    rows=out.offsets(0)
+    columns=out.offsets(1)
+    out=x.source[rows[:,None],columns[None,:]]*2.0
+
+
+def test_large_indexed_block_requires_explicit_budget():
+    tensors=(Tensor(2,dtype="float32"),Tensor(2,dtype="float32"))
+    with pytest.raises(ValueError,match="block budget"):
+        lower(large_arrangement,large_application,tensors,backend="triton",pipeline=pipeline())
+    artifact=lower(large_arrangement,large_application,tensors,backend="triton",pipeline=pipeline(),
+                   pass_options={PASS:{"max_block_elements":16384}})
+    assert artifact.metadata["ssa_metadata"]["schedule"]["indexed_recurrence"]["max_block_elements"]==16384
+    with pytest.raises(ValueError,match="block budget"):
+        lower(large_arrangement,large_application,tensors,backend="triton",pipeline=pipeline(),
+              pass_options={PASS:{"max_block_elements":8192}})
+
+
+@pytest.mark.parametrize("value",(True,0,-1,65537,1.5,"16384",None))
+def test_indexed_block_budget_rejects_invalid_options(value):
+    with pytest.raises(ValueError,match="max_block_elements"):
+        lower(guarded_arrangement,guarded_application,guarded_args(),backend="triton",pipeline=pipeline(),
+              pass_options={PASS:{"max_block_elements":value}})
+
+
+def test_indexed_block_budget_rejects_unknown_options():
+    with pytest.raises(ValueError,match="Unknown indexed recurrence options"):
+        lower(guarded_arrangement,guarded_application,guarded_args(),backend="triton",pipeline=pipeline(),
+              pass_options={PASS:{"unbounded":True}})
+
+
+@pytest.mark.parametrize("device",get_available_devices())
+def test_large_indexed_block_strided_execution(device):
+    kernel=make(large_arrangement,large_application,
+                (Tensor(2,dtype="float32"),Tensor(2,dtype="float32")),backend="triton",pipeline=pipeline(),
+                pass_options={PASS:{"max_block_elements":16384}},num_warps=4,num_stages=1,max_num_configs=1)
+    x=torch.arange(129*260,device=device,dtype=torch.float32).reshape(129,260)[:,::2]
+    out=torch.empty_like(x)
+    kernel(x,out)
+    torch.testing.assert_close(out,x*2,atol=0,rtol=0)
