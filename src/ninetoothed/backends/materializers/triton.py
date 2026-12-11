@@ -1251,6 +1251,7 @@ struct State {{
 
 std::mutex cache_mutex;
 std::unordered_map<CUcontext, State> context_states;
+thread_local CUcontext bound_context = nullptr;
 }}
 
 extern "C" CUresult ninetoothed_triton_enter(void) {{
@@ -1263,6 +1264,12 @@ extern "C" CUresult ninetoothed_triton_enter(void) {{
 
     if (context == nullptr) {{
         return CUDA_ERROR_INVALID_CONTEXT;
+    }}
+
+    // The module/function bindings are already thread-local. Keep querying the
+    // actual context so a worker may safely switch devices or CUDA contexts.
+    if (context == bound_context) {{
+        return CUDA_SUCCESS;
     }}
 
     try {{
@@ -1278,6 +1285,7 @@ extern "C" CUresult ninetoothed_triton_enter(void) {{
         }} else {{
 {restores}
         }}
+        bound_context = context;
     }} catch (...) {{
         return CUDA_ERROR_OUT_OF_MEMORY;
     }}

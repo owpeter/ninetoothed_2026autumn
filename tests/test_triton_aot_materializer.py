@@ -489,8 +489,8 @@ extern "C" void ninetoothed_triton_leave();
 extern "C" int cuCtxGetCurrent(CUcontext* value) { *value = current; return 0; }
 std::atomic<int> arrived{0};
 void run(int rank) {
-    for (int step = 0; step < 40; ++step) {
-        current = reinterpret_cast<void*>(uintptr_t(1 + (rank + step) % 2));
+    for (int step = 0; step < 120; ++step) {
+        current = reinterpret_cast<void*>(uintptr_t(1 + (rank + step / 3) % 2));
         if (ninetoothed_triton_enter() != 0) throw std::runtime_error("enter failed");
         // Synchronize while a caller would be executing its driver launch.
         // Holding the old global launch mutex deadlocks here (test timeout).
@@ -499,6 +499,17 @@ void run(int rank) {
         if (probe_mod != current || probe_func != current)
             throw std::runtime_error("cross-thread CUDA binding");
         ninetoothed_triton_leave();
+        if (step % 7 == 0) {
+            // An empty current context must never hit the cached fast path.
+            auto saved = current;
+            current = nullptr;
+            if (ninetoothed_triton_enter() != CUDA_ERROR_INVALID_CONTEXT)
+                throw std::runtime_error("empty context accepted");
+            current = saved;
+            if (ninetoothed_triton_enter() != 0 || probe_mod != current || probe_func != current)
+                throw std::runtime_error("binding lost after empty context");
+            ninetoothed_triton_leave();
+        }
     }
 }
 int main() {
