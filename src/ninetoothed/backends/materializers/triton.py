@@ -983,7 +983,7 @@ def _compile_aot_library(compilation, source: Path, library: Path) -> None:
             [
                 sys.executable,
                 "-m",
-                "triton.tools.compile",
+                "ninetoothed.backends.materializers.triton_compile",
                 str(source),
                 "--kernel-name",
                 kernel_name,

@@ -356,7 +356,7 @@ def test_aot_compilation_links_generated_context_guard(monkeypatch, tmp_path):
         command = tuple(str(argument) for argument in command)
         commands.append(command)
 
-        if "triton.tools.compile" in command:
+        if "ninetoothed.backends.materializers.triton_compile" in command:
             output_base = Path(command[command.index("--out-path") + 1])
             generated = output_base.parent / "compiled.ab12.c"
             generated.write_text(_generated_source("guarded_ab12"), encoding="utf-8")
