@@ -165,6 +165,7 @@ class TestPipeline:
                     {
                         "ssa.triton.block_reductions",
                         "ssa.triton.singleton_dot",
+                        "ssa.triton.indexed_recurrence",
                     }
                 )
 
@@ -179,6 +180,7 @@ class TestPipeline:
             "ssa.triton.optimize_schedule",
             "ssa.triton.block_reductions",
             "ssa.triton.singleton_dot",
+            "ssa.triton.indexed_recurrence",
             "ssa.cuda.optimize_schedule",
             "ssa.tilelang.optimize_schedule",
             "ssa.ascendc.optimize_schedule",

@@ -239,6 +239,8 @@ def verify_operation_types(
                 values[0].type,
                 subscript,
                 source=operation.attrs.get("source", False),
+                index_types=tuple(value.type for value in values[1:])
+                if operation.attrs.get("source") else (),
             )
         except LoweringError as exc:
             raise ssa.VerificationError(

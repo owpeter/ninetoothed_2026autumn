@@ -168,6 +168,7 @@ def register_ssa_passes(registry: "Registry") -> None:
     from ninetoothed.backends.registry import register_pass_bundle
     from ninetoothed.backends.triton_reductions import TritonBlockReductions
     from ninetoothed.backends.triton_singleton_dot import TritonSingletonDot
+    from ninetoothed.backends.triton_indexed_recurrence import TritonIndexedRecurrence
 
     register_pass_bundle(
         registry,
@@ -175,6 +176,7 @@ def register_ssa_passes(registry: "Registry") -> None:
         optimize_schedule=TritonOptimizeSchedule,
     )
     registry.register(TritonSingletonDot, tags=("optimization", "triton", "linalg"))
+    registry.register(TritonIndexedRecurrence, tags=("optimization", "triton", "reduction"))
     registry.register(
         TritonBlockReductions, tags=("optimization", "triton", "reduction")
     )

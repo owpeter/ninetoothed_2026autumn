@@ -196,6 +196,9 @@ def _row_reduction_schedule(
     if not isinstance(schedule, Mapping):
         return None
 
+    if target.vector_value_semantics and schedule.get("indexed_recurrence", {}).get("enabled"):
+        return None
+
     # A proved block plan owns its coordinates; row-vector lowering is an alternative.
     if target.vector_value_semantics and schedule.get("block_reductions", {}).get(
         "enabled"
@@ -377,7 +380,8 @@ def _render_source(
 
         target = replace(target, index_name=index_name)
 
-    output = (
+    recurrence = program.metadata.get("schedule", {}).get("indexed_recurrence", {})
+    output = recurrence["anchor"] if recurrence.get("enabled") else (
         outputs[0]
         if outputs
         else (kernel.tensors[-1].name if kernel.tensors else "out")
@@ -444,6 +448,7 @@ def _render_source(
                 and 1 <= len(value_axes) <= 2
             )
             or group_mapping == "block-vector"
+            or recurrence.get("enabled", False)
         )
     )
     vector_scalar_program = bool(
@@ -1880,7 +1885,12 @@ def _emit_element(name: str, coords: tuple[str, ...], ctx: _EmitContext) -> str:
 
         if base in ctx.tensor_infos:
             if op.attrs.get("source"):
-                return _load_source_tensor(base, (*extract_indices, *coords), ctx)
+                # Vector indices already carry their result coordinates. Only
+                # unindexed source axes need additional value coordinates.
+                rank = len(_source_axes(ctx.tensor_infos[base], fallback=()))
+                remaining = max(0, rank - len(extract_indices))
+                suffix = coords[-remaining:] if remaining else ()
+                return _load_source_tensor(base, (*extract_indices, *suffix), ctx)
 
             level = int(
                 op.results[0].type.attrs.get("dtype_level", _dtype_level(base, ctx))
@@ -2134,8 +2144,11 @@ def _reduction_input_mask(
                 return _reduction_input_mask(base, (*indices, *coords), ctx)
 
             if op.attrs.get("source"):
+                rank = len(_source_axes(ctx.tensor_infos[base], fallback=()))
+                remaining = max(0, rank - len(indices))
+                suffix = coords[-remaining:] if remaining else ()
                 return _source_bounds_mask(
-                    ctx.tensor_infos[base], (*indices, *coords), base_mask=ctx.mask_expr
+                    ctx.tensor_infos[base], (*indices, *suffix), base_mask=ctx.mask_expr
                 )
 
             return _reduction_input_mask(

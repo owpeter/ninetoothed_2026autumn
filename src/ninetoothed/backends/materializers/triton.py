@@ -1262,7 +1262,9 @@ def _compile_signature(compilation) -> str:
             if binding.value is None:
                 raise ValueError(f"Triton AOT requires a value for `{binding.name}`.")
 
-            values.append(str(binding.value))
+            # Triton's AOT CLI parses numeric constants, not Python bool names.
+            values.append(str(int(binding.value)) if isinstance(binding.value, bool)
+                          else str(binding.value))
         else:
             values.append("i64")
 

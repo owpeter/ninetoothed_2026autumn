@@ -1665,7 +1665,9 @@ def _empty_launch(abi, public) -> bool:
         and binding.source is not None
     )
 
-    return any(
+    # An empty trace does not make a nonempty final-state output optional.
+    predicate = all if abi.outputs else any
+    return bool(names) and predicate(
         name in public and hasattr(public[name], "numel") and public[name].numel() == 0
         for name in names
     )

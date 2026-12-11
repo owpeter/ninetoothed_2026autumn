@@ -658,7 +658,8 @@ class _ApplicationSSABuilder:
                     "source": source,
                 },
                 result_type=_subscript_type(
-                    destination.type, stmt.target.slice, source=source
+                    destination.type, stmt.target.slice, source=source,
+                    index_types=tuple(index.type for index in indices) if source else (),
                 ),
             )
             rhs = self._lower_expr(stmt.value, operations, env)
@@ -1122,7 +1123,10 @@ class _ApplicationSSABuilder:
             "tensor.extract" if index_values else "tensor.view",
             operands=(base.name, *index_values),
             attrs={"subscript": _subscript_contract(node.slice), "source": source},
-            result_type=_subscript_type(base.type, node.slice, source=source),
+            result_type=_subscript_type(
+                base.type, node.slice, source=source,
+                index_types=tuple(index.type for index in indices) if source else (),
+            ),
         )
 
     def _lower_attribute_expr(self, node, operations, env) -> ssa.Value:
