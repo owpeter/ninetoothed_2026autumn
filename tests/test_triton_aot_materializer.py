@@ -62,6 +62,14 @@ def test_triton_aot_kernel_names_reject_format_drift(tmp_path, source):
         triton_materializer._triton_aot_kernel_names((generated,))
 
 
+def test_pointer_alignment_dispatch_supports_pointer_based_cuda_bridge():
+    source = "int launch(CUdeviceptr data, int64_t size) { return data % 16 == 0 && size % 16 == 0; }"
+    normalized = triton_materializer._normalize_pointer_alignment_checks(source)
+    assert "((uintptr_t)data) % 16" in normalized
+    assert "((uintptr_t)size) % 16" in normalized
+    assert normalized.startswith("#include <stdint.h>")
+
+
 def test_triton_context_guard_uses_context_state_instead_of_device_ordinals():
     source = triton_materializer._triton_context_guard_source(
         ("guarded_first_ab12", "guarded_second_cd34")
@@ -358,9 +366,10 @@ def test_aot_compilation_links_generated_context_guard(monkeypatch, tmp_path):
 
         if "ninetoothed.backends.materializers.triton_compile" in command:
             output_base = Path(command[command.index("--out-path") + 1])
-            generated = output_base.parent / "compiled.ab12.c"
-            generated.write_text(_generated_source("guarded_ab12"), encoding="utf-8")
-            output_base.parent.joinpath("compiled.ab12.h").write_text(
+            hint = "aligned" if ":16" in command[command.index("--signature") + 1] else "generic"
+            generated = output_base.parent / f"compiled.{hint}.c"
+            generated.write_text(_generated_source(f"guarded_{hint}_ab12"), encoding="utf-8")
+            output_base.parent.joinpath(f"compiled.{hint}.h").write_text(
                 "void guarded_ab12(void);\n",
                 encoding="utf-8",
             )
@@ -401,6 +410,10 @@ def test_aot_compilation_links_generated_context_guard(monkeypatch, tmp_path):
 
     triton_materializer._compile_aot_library(compilation, source, library)
 
+    compile_commands = [c for c in commands if "ninetoothed.backends.materializers.triton_compile" in c]
+    assert [c[c.index("--signature") + 1] for c in compile_commands] == ["*fp32,1", "*fp32:16,1"]
+    link_command = next(c for c in commands if "triton.tools.link" in c)
+    assert sum(c.endswith(".h") for c in link_command) == 2
     nvcc_command = next(command for command in commands if command[0] == "nvcc")
     assert any(
         argument.endswith("ninetoothed_triton_context_guard.cu")
@@ -413,3 +426,9 @@ def test_aot_compilation_links_generated_context_guard(monkeypatch, tmp_path):
     assert len(guard_sources) == 1
     assert "ninetoothed_triton_enter" in guard_sources[0]
     assert "ninetoothed_triton_leave" in guard_sources[0]
+
+
+def test_aot_alignment_variants_retain_general_pointer_fallback():
+    assert triton_materializer._alignment_signatures("*bf16,*i32,i64,1,256") == (
+        "*bf16,*i32,i64,1,256", "*bf16:16,*i32:16,i64,1,256")
+    assert triton_materializer._alignment_signatures("i64,256") == ("i64,256",)

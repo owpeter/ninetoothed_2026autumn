@@ -34,7 +34,7 @@ from ninetoothed.compiler.layout_runtime import (
 from ninetoothed.dtype import normalize_dtype
 from ninetoothed.targets import runtime_device_types
 
-_TRITON_AOT_LAUNCHER_SCHEMA = 2
+_TRITON_AOT_LAUNCHER_SCHEMA = 3
 _TRITON_MODULE_PATTERN = re.compile(
     r"^CUmodule ([A-Za-z_][A-Za-z0-9_]*)_mod = NULL;$", re.MULTILINE
 )
@@ -979,30 +979,31 @@ def _compile_aot_library(compilation, source: Path, library: Path) -> None:
         temporary = Path(temporary_dir)
         compiled = temporary / "compiled"
         linked = temporary / "linked"
-        subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "ninetoothed.backends.materializers.triton_compile",
-                str(source),
-                "--kernel-name",
-                kernel_name,
-                "--signature",
-                signature,
-                "--grid",
-                grid,
-                "--num-warps",
-                str(num_warps),
-                "--num-stages",
-                str(num_stages),
-                "--out-name",
-                kernel_name,
-                "--out-path",
-                str(compiled),
-            ],
-            check=True,
-            env=environment,
-        )
+        for variant_signature in _alignment_signatures(signature):
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "ninetoothed.backends.materializers.triton_compile",
+                    str(source),
+                    "--kernel-name",
+                    kernel_name,
+                    "--signature",
+                    variant_signature,
+                    "--grid",
+                    grid,
+                    "--num-warps",
+                    str(num_warps),
+                    "--num-stages",
+                    str(num_stages),
+                    "--out-name",
+                    kernel_name,
+                    "--out-path",
+                    str(compiled),
+                ],
+                check=True,
+                env=environment,
+            )
         headers = tuple(temporary.glob("compiled.*.h"))
         sources = tuple(temporary.glob("compiled.*.c"))
 
@@ -1027,6 +1028,11 @@ def _compile_aot_library(compilation, source: Path, library: Path) -> None:
             ],
             check=True,
             env=environment,
+        )
+        linked_source = linked.with_suffix(".c")
+        linked_source.write_text(
+            _normalize_pointer_alignment_checks(linked_source.read_text(encoding="utf-8")),
+            encoding="utf-8",
         )
         output = temporary / library.name
         subprocess.run(
@@ -1054,6 +1060,31 @@ def _compile_aot_library(compilation, source: Path, library: Path) -> None:
         )
         os.replace(output, library)
         _write_cpp_sources(compilation, sources, linked, context_guard, library)
+
+
+def _alignment_signatures(signature: str) -> tuple[str, ...]:
+    """Keep a general fallback and dispatch aligned device pointers at runtime."""
+    aligned = ",".join(
+        value + ":16" if value.startswith("*") and ":" not in value else value
+        for value in signature.split(",")
+    )
+    return (signature, aligned) if aligned != signature else (signature,)
+
+
+def _normalize_pointer_alignment_checks(source: str) -> str:
+    # CUDA uses an integer CUdeviceptr; MACA's CUDA bridge uses void*. Triton's
+    # generated alignment dispatch must do integer arithmetic on either ABI.
+    import re
+
+    # The linker may typedef pointer parameters, so normalize the fixed :16
+    # alignment predicates themselves. Integer divisibility by 16 is unchanged
+    # by conversion to uintptr_t, including negative signed stride values.
+    normalized, count = re.subn(
+        r"\b([A-Za-z_]\w*)\s*%\s*16\b",
+        r"((uintptr_t)\1) % 16",
+        source,
+    )
+    return "#include <stdint.h>\n" + normalized if count else source
 
 
 def _write_cpp_sources(compilation, sources, linked, context_guard, library):

@@ -189,6 +189,7 @@ def build(
                 num_warps=compiler_options.get("num_warps"),
                 num_stages=compiler_options.get("num_stages"),
                 max_num_configs=1,
+                specialization_values=compiler_options.get("specialization_values"),
                 pipeline=compiler_options.get("pipeline", pipeline),
                 pass_options=compiler_options.get("pass_options", pass_options),
                 backend_options=backend_options
