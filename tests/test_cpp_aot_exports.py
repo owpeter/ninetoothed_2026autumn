@@ -134,6 +134,7 @@ def test_python_build_keeps_string_configuration_keys(tmp_path):
 _CPP_MAIN = r"""
 #include "cpp_add.h"
 #include <cuda.h>
+#include <cuda_runtime.h>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -185,6 +186,11 @@ void run(int dtype, CUstream stream) {
 }
 
 int main(int argc, char **argv) {
+    // MetaX's cu-bridge needs Runtime initialization before Driver API context
+    // queries report the retained primary context. No Python is required.
+    auto runtime_status = cudaSetDevice(0);
+    if (runtime_status != cudaSuccess)
+        throw std::runtime_error(cudaGetErrorString(runtime_status));
     check(cuInit(0));
     CUdevice device;
     CUcontext context;
