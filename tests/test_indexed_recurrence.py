@@ -79,3 +79,32 @@ def test_recurrence_rejects_implicit_input_domain():
         return x, state, trace, final
     with pytest.raises(ValueError, match="explicit source coordinates"):
         lower(implicit_arrangement, invalid_implicit_input, args(), backend="triton", pipeline=pipeline())
+
+
+def scatter_arrangement(values, indices, output, anchor):
+    anchor = anchor.tile((4,))
+    return values, indices, output, anchor
+
+
+def scatter_application(values, indices, output, anchor):
+    position = anchor.offsets(0)
+    index = indices.source[position]
+    value = values.source[position]
+    output.source[index] = value
+    anchor = value
+
+
+@pytest.mark.parametrize("device", get_available_devices())
+def test_loopless_indexed_scatter_masks_invalid_destinations(device):
+    kernel = make(scatter_arrangement, scatter_application,
+                  (Tensor(1, dtype="float32"), Tensor(1, dtype="int32"),
+                   Tensor(1, dtype="float32"), Tensor(1, dtype="float32")),
+                  backend="triton", pipeline=pipeline(), num_warps=4,
+                  num_stages=1, max_num_configs=1)
+    values = torch.arange(1, 9, dtype=torch.float32, device=device)
+    indices = torch.tensor([2, 0, -1, 4, 1, 3, 5, 99], dtype=torch.int32, device=device)
+    output = torch.full((6,), -1.0, device=device)
+    anchor = torch.empty_like(values)
+    kernel(values, indices, output, anchor)
+    torch.testing.assert_close(output, torch.tensor([2, 5, 1, 6, 4, 7], dtype=torch.float32, device=device))
+    torch.testing.assert_close(anchor, values)

@@ -36,7 +36,6 @@ class TritonIndexedRecurrence(Pass):
             raise ValueError("Indexed recurrence requires a single-level output tile.")
         values = {v.name: v for v in program.inputs}
         tensor_inputs = {v.name for v in program.inputs if v.type.kind == "tensor"}
-        saw_loop = False
 
         def bounded(value):
             if value.type.kind != "tensor":
@@ -49,12 +48,10 @@ class TritonIndexedRecurrence(Pass):
                 raise ValueError("Indexed recurrence intermediate exceeds its block budget.")
 
         def walk(region):
-            nonlocal saw_loop
             for arg in region.args:
                 bounded(arg)
                 values[arg.name] = arg
             for op in region.operations:
-                saw_loop |= op.opcode == "scf.for"
                 if op.opcode == "mem.store" and op is not terminal:
                     if not op.attrs.get("source") or not op.attrs.get("indices"):
                         raise ValueError("Secondary writes require explicit source indices.")
@@ -74,8 +71,8 @@ class TritonIndexedRecurrence(Pass):
 
         walk(block)
         bounded(values[anchor])
-        if not saw_loop or values[terminal.operands[0]].type.shape != values[anchor].type.shape:
-            raise ValueError("Indexed recurrence needs a loop and a matching terminal tile.")
+        if values[terminal.operands[0]].type.shape != values[anchor].type.shape:
+            raise ValueError("Indexed recurrence needs a matching terminal tile.")
         schedule = dict(program.metadata.get("schedule", {}))
         schedule["indexed_recurrence"] = {"enabled": True, "anchor": anchor}
         return replace(program, metadata=dict(program.metadata) | {"schedule": schedule})
