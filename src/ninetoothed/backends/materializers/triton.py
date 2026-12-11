@@ -34,7 +34,7 @@ from ninetoothed.compiler.layout_runtime import (
 from ninetoothed.dtype import normalize_dtype
 from ninetoothed.targets import runtime_device_types
 
-_TRITON_AOT_LAUNCHER_SCHEMA = 3
+_TRITON_AOT_LAUNCHER_SCHEMA = 4
 _TRITON_MODULE_PATTERN = re.compile(
     r"^CUmodule ([A-Za-z_][A-Za-z0-9_]*)_mod = NULL;$", re.MULTILINE
 )
@@ -1011,6 +1011,9 @@ def _compile_aot_library(compilation, source: Path, library: Path) -> None:
             raise RuntimeError("Triton AOT compiler did not produce C artifacts.")
 
         kernel_names = _triton_aot_kernel_names(sources)
+        for generated in sources:
+            generated.write_text(_thread_local_aot_source(generated.read_text(encoding="utf-8")),
+                                 encoding="utf-8")
         context_guard = temporary / "ninetoothed_triton_context_guard.cu"
         context_guard.write_text(
             _triton_context_guard_source(kernel_names),
@@ -1184,12 +1187,20 @@ def _triton_aot_kernel_names(sources: tuple[Path, ...]) -> tuple[str, ...]:
     return tuple(kernel_names)
 
 
+def _thread_local_aot_source(source: str) -> str:
+    """Keep Triton's mutable launch bindings independent across host threads."""
+    source = _TRITON_MODULE_PATTERN.sub(r"NINETOOTHED_THREAD_LOCAL CUmodule \1_mod = NULL;", source)
+    source = _TRITON_FUNCTION_PATTERN.sub(r"NINETOOTHED_THREAD_LOCAL CUfunction \1_func = NULL;", source)
+    return ("#ifdef __cplusplus\n#define NINETOOTHED_THREAD_LOCAL thread_local\n"
+            "#else\n#define NINETOOTHED_THREAD_LOCAL _Thread_local\n#endif\n" + source)
+
+
 def _triton_context_guard_source(kernel_names: tuple[str, ...]) -> str:
     """Generate the CUDA-context guard linked beside Triton's AOT launchers."""
     declarations = "\n".join(
         (
-            f'extern "C" CUmodule {name}_mod;\n'
-            f'extern "C" CUfunction {name}_func;\n'
+            f'extern "C" thread_local CUmodule {name}_mod;\n'
+            f'extern "C" thread_local CUfunction {name}_func;\n'
             f'extern "C" void load_{name}(void);'
         )
         for name in kernel_names
@@ -1200,7 +1211,6 @@ def _triton_context_guard_source(kernel_names: tuple[str, ...]) -> str:
             f"        {name}_func = nullptr;\n"
             f"        load_{name}();\n"
             f"        if ({name}_mod == nullptr || {name}_func == nullptr) {{\n"
-            "            launch_mutex.unlock();\n"
             "            return CUDA_ERROR_INVALID_HANDLE;\n"
             "        }"
         )
@@ -1234,27 +1244,24 @@ struct State {{
     std::array<CUfunction, {len(kernel_names)}> functions{{}};
 }};
 
-std::mutex launch_mutex;
+std::mutex cache_mutex;
 std::unordered_map<CUcontext, State> context_states;
 }}
 
 extern "C" CUresult ninetoothed_triton_enter(void) {{
-    launch_mutex.lock();
-
     CUcontext context = nullptr;
     CUresult result = cuCtxGetCurrent(&context);
 
     if (result != CUDA_SUCCESS) {{
-        launch_mutex.unlock();
         return result;
     }}
 
     if (context == nullptr) {{
-        launch_mutex.unlock();
         return CUDA_ERROR_INVALID_CONTEXT;
     }}
 
     try {{
+        std::lock_guard<std::mutex> lock(cache_mutex);
         auto found = context_states.find(context);
 
         if (found == context_states.end()) {{
@@ -1267,7 +1274,6 @@ extern "C" CUresult ninetoothed_triton_enter(void) {{
 {restores}
         }}
     }} catch (...) {{
-        launch_mutex.unlock();
         return CUDA_ERROR_OUT_OF_MEMORY;
     }}
 
@@ -1275,7 +1281,7 @@ extern "C" CUresult ninetoothed_triton_enter(void) {{
 }}
 
 extern "C" void ninetoothed_triton_leave(void) {{
-    launch_mutex.unlock();
+    // Launch bindings are thread-local; no lock is held across driver calls.
 }}
 """
 

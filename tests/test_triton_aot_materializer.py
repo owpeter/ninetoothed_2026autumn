@@ -75,8 +75,8 @@ def test_triton_context_guard_uses_context_state_instead_of_device_ordinals():
         ("guarded_first_ab12", "guarded_second_cd34")
     )
 
-    assert 'extern "C" CUmodule guarded_first_ab12_mod' in source
-    assert 'extern "C" CUfunction guarded_second_cd34_func' in source
+    assert 'extern "C" thread_local CUmodule guarded_first_ab12_mod' in source
+    assert 'extern "C" thread_local CUfunction guarded_second_cd34_func' in source
     assert 'extern "C" void load_guarded_first_ab12' in source
     assert 'extern "C" CUresult ninetoothed_triton_enter' in source
     assert 'extern "C" void ninetoothed_triton_leave' in source
@@ -432,3 +432,85 @@ def test_aot_alignment_variants_retain_general_pointer_fallback():
     assert triton_materializer._alignment_signatures("*bf16,*i32,i64,1,256") == (
         "*bf16,*i32,i64,1,256", "*bf16:16,*i32:16,i64,1,256")
     assert triton_materializer._alignment_signatures("i64,256") == ("i64,256",)
+
+
+def test_aot_context_bindings_allow_concurrent_launches(tmp_path):
+    """Real host threads must enter concurrently without cross-context handles."""
+    import shutil
+    import subprocess
+    compiler = shutil.which("g++")
+    if compiler is None:
+        pytest.skip("C++ host concurrency regression requires g++")
+    (tmp_path / "cuda.h").write_text("""
+#pragma once
+using CUmodule = void*;
+using CUfunction = void*;
+using CUcontext = void*;
+using CUresult = int;
+constexpr int CUDA_SUCCESS = 0;
+constexpr int CUDA_ERROR_INVALID_CONTEXT = 201;
+constexpr int CUDA_ERROR_INVALID_HANDLE = 400;
+constexpr int CUDA_ERROR_OUT_OF_MEMORY = 2;
+extern "C" int cuCtxGetCurrent(CUcontext*);
+""", encoding="utf-8")
+    (tmp_path / "guard.cpp").write_text(
+        triton_materializer._triton_context_guard_source(("probe",)), encoding="utf-8")
+    generated = """
+#include <cuda.h>
+#include <cstddef>
+#include <atomic>
+extern std::atomic<int> loads;
+extern thread_local CUcontext current;
+extern "C" {
+CUmodule probe_mod = NULL;
+CUfunction probe_func = NULL;
+void load_probe() {
+    ++loads;
+    probe_mod = current;
+    probe_func = current;
+}
+}
+"""
+    (tmp_path / "generated.cpp").write_text(
+        triton_materializer._thread_local_aot_source(generated), encoding="utf-8")
+    (tmp_path / "main.cpp").write_text(r"""
+#include <cuda.h>
+#include <atomic>
+#include <cstdint>
+#include <thread>
+#include <vector>
+#include <stdexcept>
+std::atomic<int> loads{0};
+thread_local CUcontext current = nullptr;
+extern "C" thread_local CUmodule probe_mod;
+extern "C" thread_local CUfunction probe_func;
+extern "C" int ninetoothed_triton_enter();
+extern "C" void ninetoothed_triton_leave();
+extern "C" int cuCtxGetCurrent(CUcontext* value) { *value = current; return 0; }
+std::atomic<int> arrived{0};
+void run(int rank) {
+    for (int step = 0; step < 40; ++step) {
+        current = reinterpret_cast<void*>(uintptr_t(1 + (rank + step) % 2));
+        if (ninetoothed_triton_enter() != 0) throw std::runtime_error("enter failed");
+        // Synchronize while a caller would be executing its driver launch.
+        // Holding the old global launch mutex deadlocks here (test timeout).
+        arrived.fetch_add(1);
+        while (arrived.load() < 3 * (step + 1)) std::this_thread::yield();
+        if (probe_mod != current || probe_func != current)
+            throw std::runtime_error("cross-thread CUDA binding");
+        ninetoothed_triton_leave();
+    }
+}
+int main() {
+    if (ninetoothed_triton_enter() != CUDA_ERROR_INVALID_CONTEXT) return 1;
+    std::vector<std::thread> threads;
+    for (int rank = 0; rank < 3; ++rank) threads.emplace_back(run, rank);
+    for (auto& thread : threads) thread.join();
+    if (loads != 2) return 2;
+}
+""", encoding="utf-8")
+    executable = tmp_path / "concurrent"
+    subprocess.run([compiler, "-std=c++17", "-pthread", "-I", str(tmp_path),
+                    *(str(tmp_path / f) for f in ("guard.cpp", "generated.cpp", "main.cpp")),
+                    "-o", str(executable)], check=True, capture_output=True, text=True)
+    subprocess.run([str(executable)], check=True, timeout=10, capture_output=True, text=True)
