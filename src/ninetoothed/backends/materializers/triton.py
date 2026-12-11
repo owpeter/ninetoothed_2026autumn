@@ -34,7 +34,7 @@ from ninetoothed.compiler.layout_runtime import (
 from ninetoothed.dtype import normalize_dtype
 from ninetoothed.targets import runtime_device_types
 
-_TRITON_AOT_LAUNCHER_SCHEMA = 4
+_TRITON_AOT_LAUNCHER_SCHEMA = 5
 _TRITON_MODULE_PATTERN = re.compile(
     r"^CUmodule ([A-Za-z_][A-Za-z0-9_]*)_mod = NULL;$", re.MULTILINE
 )
