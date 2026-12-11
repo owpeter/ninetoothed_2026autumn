@@ -751,6 +751,11 @@ def _runtime_vector_validator(compilation):
     schedule = metadata.get("ssa_schedule", {})
     reduction = schedule.get("reduction", {})
 
+    # Explicit source coordinates are validated by the indexed pass and masked
+    # at each load/store. The inferred row domain is not its execution domain.
+    if schedule.get("indexed_recurrence", {}).get("enabled"):
+        return None
+
     if reduction.get("mode") != "row-vector":
         return None
 

@@ -198,3 +198,34 @@ def test_large_indexed_block_strided_execution(device):
     out=torch.empty_like(x)
     kernel(x,out)
     torch.testing.assert_close(out,x*2,atol=0,rtol=0)
+
+
+def indexed_norm_arrangement(x, weight, epsilon, out):
+    out = out.tile((1, 32))
+    out.dtype = out.dtype.squeeze(0)
+    return x, weight, epsilon, out
+
+
+def indexed_norm_application(x, weight, epsilon, out):
+    row = out.offsets(0)
+    col = out.offsets(1)
+    value = x.source[row, col]
+    scale = ntl.rsqrt(ntl.sum(value * value, axis=0) / out.source.shape[1] + epsilon)
+    out = value * scale * weight.source[col]
+
+
+@pytest.mark.parametrize("device", get_available_devices())
+@pytest.mark.parametrize("batch", (1, 3))
+def test_indexed_reduction_uses_explicit_broadcast_domain(device, batch):
+    kernel = make(indexed_norm_arrangement, indexed_norm_application,
+                  (Tensor(shape=(None, 32), dtype="float32"),
+                   Tensor(shape=(32,), dtype="float32"),
+                   Tensor(0, dtype="float32"),
+                   Tensor(shape=(None, 32), dtype="float32")),
+                  backend="triton", pipeline=pipeline(), num_warps=4,
+                  num_stages=1, max_num_configs=1)
+    x = torch.randn(batch, 64, device=device)[:, ::2]
+    weight = torch.randn(64, device=device)[::2]
+    expected = x * torch.rsqrt(x.square().mean(-1, keepdim=True) + 1e-6) * weight
+    kernel(x, weight, 1e-6, x)
+    torch.testing.assert_close(x, expected)
