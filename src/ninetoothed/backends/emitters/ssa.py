@@ -1375,7 +1375,7 @@ def _emit_value(name: str, ctx: _EmitContext) -> str:
         return ctx.memo[name]
 
     if op.opcode == "scf.if":
-        if len(op.results) > 1 or _is_top_level_effect(op):
+        if len(op.results) > 1 or _is_top_level_effect(op) or _indexed_scalar_if(op, ctx):
             _emit_scf_if_results(op, ctx)
 
             return ctx.memo[name]
@@ -3550,6 +3550,16 @@ def _emit_if_regions(op, condition, ctx, emit_yields=None):
         ctx.lines.append("}")
 
 
+def _indexed_scalar_if(op, ctx):
+    # A program-wide scalar predicate can guard an expensive indexed loop.
+    # A select would evaluate both branches, including out-of-rank experts.
+    return (
+        ctx.program.metadata.get("schedule", {}).get("indexed_recurrence", {}).get("enabled", False)
+        and not _value_axes(op.operands[0], ctx)
+        and all(result.type.dtype is not None for result in op.results)
+    )
+
+
 def _emit_scf_if_results(op: ssa.Operation, ctx: _EmitContext) -> None:
     projected = {
         result.name: _projected_value_coordinates(result.name, ctx)
@@ -3632,6 +3642,9 @@ def _emit_scf_if_results(op: ssa.Operation, ctx: _EmitContext) -> None:
                         _scalar_carry_context(child, result.type, coords, result.name),
                     )
                 )
+                if _indexed_scalar_if(op, ctx) and result.type.shape:
+                    shape = ctx.target.block_shape(tuple(map(str, result.type.shape)))
+                    value = ctx.target.loop_initializer(shape, value, result.type.dtype)
                 child.lines.append(
                     _assign_scalar(
                         ctx.target,

@@ -108,3 +108,47 @@ def test_loopless_indexed_scatter_masks_invalid_destinations(device):
     kernel(values, indices, output, anchor)
     torch.testing.assert_close(output, torch.tensor([2, 5, 1, 6, 4, 7], dtype=torch.float32, device=device))
     torch.testing.assert_close(anchor, values)
+
+
+def guarded_arrangement(x, enabled, out):
+    out = out.tile((1, 16))
+    out.dtype = out.dtype.squeeze(0)
+    return x, enabled, out
+
+
+def guarded_application(x, enabled, out):
+    row = out.offsets(0)
+    columns = out.offsets(1)
+    acc = ntl.zeros(out.shape, dtype=ntl.float32)
+    if enabled.source[row] > 0:
+        for step in range(3):
+            acc = acc + x.source[row, columns] * (step + 1)
+    out = acc
+
+
+def guarded_args():
+    return Tensor(2,dtype="float32"), Tensor(1,dtype="int32"), Tensor(2,dtype="float32")
+
+
+def test_indexed_scalar_branch_keeps_loop_inside_control_flow():
+    import ast
+    artifact = lower(guarded_arrangement, guarded_application, guarded_args(),
+                     backend="triton", pipeline=pipeline())
+    tree = ast.parse(artifact.primary_source)
+    kernel = next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name.endswith("_kernel"))
+    conditionals = [n for n in kernel.body if isinstance(n,ast.If)]
+    assert len(conditionals)==1
+    assert any(isinstance(n,ast.For) for n in ast.walk(conditionals[0]))
+    assert not any(isinstance(n,ast.For) for n in kernel.body)
+
+
+@pytest.mark.parametrize("device", get_available_devices())
+def test_indexed_scalar_branch_broadcasts_zero_result(device):
+    kernel = make(guarded_arrangement, guarded_application, guarded_args(), backend="triton",
+                  pipeline=pipeline(), num_warps=4, num_stages=1, max_num_configs=1)
+    x = torch.arange(3*32,device=device,dtype=torch.float32).reshape(3,32)
+    enabled = torch.tensor([0,1,0],device=device,dtype=torch.int32)
+    out = torch.empty_like(x)
+    kernel(x,enabled,out)
+    expected = x*enabled[:,None]*6
+    torch.testing.assert_close(out,expected,atol=0,rtol=0)
