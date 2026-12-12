@@ -41,6 +41,12 @@ def main():
             staged = Path(directory) / "compile.py"
             script = (tools / "compile.py").read_text()
             script = script.replace("triton.backends.nvidia.driver", "triton.backends.iluvatar.driver")
+            # CoreX 5's AttrsDescriptor only recognizes 4-byte divisibility.
+            # Keep the stronger :16 runtime predicate for pointer dispatch.
+            script = script.replace(
+                "AttrsDescriptor.from_hints(hints)",
+                "AttrsDescriptor.from_hints({i: 4 if v == 16 else v for i, v in hints.items()})",
+            )
             call = "triton.compile(src, options=opts)"
             # CoreX's kernel_suffix references the retired divisibility_16
             # attribute. Its linker uses d for :16 in the runtime argument list.
@@ -58,6 +64,9 @@ def main():
                 raise RuntimeError("Unexpected CoreX AOT launch template")
             template = template.replace("{num_warps} * 32", "{num_warps} * 64")
             template = template.replace("#include <stdio.h>", "#include <stdio.h>\n#include <stdlib.h>")
+            template = template.replace("int dev = 0;", "CUdevice dev; CUDA_CHECK(cuCtxGetDevice(&dev));")
+            template = template.replace("if(gX * gY * gZ > 0)",
+                                        "if (!gX || !gY || !gZ) return CUDA_SUCCESS;")
             (Path(directory) / "compile.c").write_text(template)
             shutil.copy2(tools / "compile.h", directory)
             runpy.run_path(str(staged), run_name="__main__")
