@@ -239,6 +239,10 @@ def _architecture(compilation) -> Mapping[str, Any]:
 
         return architecture
 
+    if backend == "triton" and os.environ.get("NINETOOTHED_TRITON_TARGET"):
+        architecture["triton_target"] = os.environ["NINETOOTHED_TRITON_TARGET"]
+        return architecture
+
     if backend == "cuda":
         target = str(backend_options.get("arch", "native"))
         architecture["cuda_target"] = target

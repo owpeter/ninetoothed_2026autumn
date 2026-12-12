@@ -1043,6 +1043,24 @@ def _compile_aot_library(compilation, source: Path, library: Path) -> None:
             encoding="utf-8",
         )
         output = temporary / library.name
+        if os.environ.get("NINETOOTHED_TRITON_TARGET") == "cuda:71:64":
+            # These launchers contain only driver calls. Link the host sources
+            # against CoreX's versioned library without invoking device nvcc.
+            wrappers = []
+            for path in (*sources, linked_source):
+                wrapper = path.with_suffix(".cpp")
+                wrapper.write_text('#include <cstdlib>\n#include <cuda.h>\nextern "C" {\n'
+                                   + path.read_text() + '\n}\n')
+                wrappers.append(str(wrapper))
+            subprocess.run([
+                os.environ.get("CXX", "g++"), "-std=c++17", "-shared", "-fPIC",
+                "-O3", "-pthread", "-x", "c++", *wrappers, str(context_guard),
+                "-l:libcuda.so.1", "-lcudart", "-Wl,-z,defs", "-o", str(output),
+            ], check=True)
+            os.replace(output, library)
+            _write_cpp_sources(compilation, sources, linked, context_guard, library)
+            return
+
         subprocess.run(
             [
                 find_nvcc(),

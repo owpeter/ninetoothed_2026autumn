@@ -7,6 +7,7 @@ MetaX compiler target and warp size, and never modify the installed package.
 """
 
 import argparse
+import os
 import runpy
 import shutil
 import tempfile
@@ -32,6 +33,36 @@ def prepare_compiler(compiler_path: Path, backend: str, staging: Path) -> Path:
 def main():
     """Preserve Triton's CLI and vendor target when staging missing templates."""
     import triton
+    if os.environ.get("NINETOOTHED_TRITON_TARGET") == "cuda:71:64":
+        # CoreX 5.0's legacy CLI imports an absent nvidia.driver and assumes
+        # 32-lane warps. Stage its own templates without changing site-packages.
+        tools = Path(triton.__file__).parent / "tools"
+        with tempfile.TemporaryDirectory(prefix="ninetoothed-ivcore11-") as directory:
+            staged = Path(directory) / "compile.py"
+            script = (tools / "compile.py").read_text()
+            script = script.replace("triton.backends.nvidia.driver", "triton.backends.iluvatar.driver")
+            call = "triton.compile(src, options=opts)"
+            # CoreX's kernel_suffix references the retired divisibility_16
+            # attribute. Its linker uses d for :16 in the runtime argument list.
+            script = script.replace(
+                "kernel_suffix(signature.values(), attrs)",
+                """''.join(str(i) + ("d" if hints.get(kernel.arg_names.index(arg)) == 16 else "")
+                        for i, arg in enumerate(arg_names))""",
+            )
+            script = script.replace('"triton_kernel_name": args.kernel_name', '"triton_kernel_name": ccinfo.metadata.name')
+            if call not in script:
+                raise RuntimeError("Expected the CoreX 5.0 Triton AOT CLI")
+            staged.write_text(script.replace(call, 'triton.compile(src, options=opts, target=triton.backends.compiler.GPUTarget("cuda", 71, 64))'))
+            template = (tools / "compile.c").read_text()
+            if "{num_warps} * 32" not in template:
+                raise RuntimeError("Unexpected CoreX AOT launch template")
+            template = template.replace("{num_warps} * 32", "{num_warps} * 64")
+            template = template.replace("#include <stdio.h>", "#include <stdio.h>\n#include <stdlib.h>")
+            (Path(directory) / "compile.c").write_text(template)
+            shutil.copy2(tools / "compile.h", directory)
+            runpy.run_path(str(staged), run_name="__main__")
+        return
+
     import triton.tools.compile as compiler
 
     parser = argparse.ArgumentParser(add_help=False)

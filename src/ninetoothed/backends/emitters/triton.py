@@ -106,6 +106,10 @@ class TritonTarget(EmitterTarget):
             else f"tl.{common.normalize_dtype(dtype)}"
         )
 
+        # Scalar accumulators are already scalar after cast. Triton 3.2
+        # rejects broadcasting into a zero-dimensional block.
+        if shape == "()":
+            return f"tl.cast({value}, {dtype_expr})"
         return f"tl.broadcast_to(tl.cast({value}, {dtype_expr}), {shape})"
 
     def literal(self, value: Any) -> str:
@@ -779,7 +783,10 @@ _EXP_INPUT = """
 @triton.jit
 def _nt_exp_input(value):
     tensor_value = _nt_cast_like(value, value)
-    if tensor_value.dtype == tl.float16 or tensor_value.dtype == tl.bfloat16:
+    # Triton 3.2 lowers a Python 'or' here to tensor.logical_or on bools.
+    if tensor_value.dtype == tl.float16:
+        return tensor_value.to(tl.float32)
+    elif tensor_value.dtype == tl.bfloat16:
         return tensor_value.to(tl.float32)
     else:
         return tensor_value
