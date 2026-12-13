@@ -553,6 +553,8 @@ def test_static_load_mask_accepts_bounded_bit_selection_only():
 
     def process(index):
         text = f"""expert = tl.load(ids + tl.program_id(0))
+low = 511
+high = 512
 i = {index}
 k = i * 2048 + tl.arange(0, 2048)
 y = tl.load(w + k, mask=(k >= 0) & (k < 1048576), other=0)
@@ -560,10 +562,10 @@ z = tl.load(w + expert, mask=(expert >= 0) & (expert < 512), other=0)
 tl.store(dst + i, y, mask=(i < 512))"""
         return elide_static_load_masks(text, "10")
 
-    for expr in ("expert & 511", "511 & expert", "expert & 0", "expert & 0x1f8"):
+    for expr in ("expert & 511", "511 & expert", "expert & 0", "expert & 0x1f8", "expert & low", "low & expert"):
         emitted = process(expr)
         assert "y = tl.load(w + k)" in emitted
         assert emitted.count("mask=") == 2
-    for expr in ("expert", "expert & 512", "expert & -1", "expert & mask", "expert | 511",
+    for expr in ("expert", "expert & 512", "expert & high", "expert & -1", "expert & mask", "expert | 511",
                  "expert ^ 511", "expert % 512", "(expert & 511) + 1", "expert & 0xffffffff"):
         assert process(expr).count("mask=") == 3
