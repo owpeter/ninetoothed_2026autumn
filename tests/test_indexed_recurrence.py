@@ -546,3 +546,24 @@ c = tl.load(ptr + j, mask=(j >= 0) & (j < 64), other=0)"""
     assert elide_static_load_masks(text.replace("static_range", "range"), "16").count("mask=") == 3
     assert elide_static_load_masks(text.replace("0, 4, 1", "0, 5, 1"), "16") == text.replace(
         "0, 4, 1", "0, 5, 1")
+
+
+def test_static_load_mask_accepts_bounded_bit_selection_only():
+    from ninetoothed.backends.emitters.triton_bounds import elide_static_load_masks
+
+    def process(index):
+        text = f"""expert = tl.load(ids + tl.program_id(0))
+i = {index}
+k = i * 2048 + tl.arange(0, 2048)
+y = tl.load(w + k, mask=(k >= 0) & (k < 1048576), other=0)
+z = tl.load(w + expert, mask=(expert >= 0) & (expert < 512), other=0)
+tl.store(dst + i, y, mask=(i < 512))"""
+        return elide_static_load_masks(text, "10")
+
+    for expr in ("expert & 511", "511 & expert", "expert & 0", "expert & 0x1f8"):
+        emitted = process(expr)
+        assert "y = tl.load(w + k)" in emitted
+        assert emitted.count("mask=") == 2
+    for expr in ("expert", "expert & 512", "expert & -1", "expert & mask", "expert | 511",
+                 "expert ^ 511", "expert % 512", "(expert & 511) + 1", "expert & 0xffffffff"):
+        assert process(expr).count("mask=") == 3

@@ -39,6 +39,14 @@ def _interval(node, known):
                 return low[0], high[1] - 1
     if not isinstance(node, ast.BinOp):
         return None
+    if isinstance(node.op, ast.BitAnd):
+        # Masking an integer, including a signed lane loaded at run time,
+        # yields a subset of the constant's set bits. No claim is made
+        # about the unmasked value, or about OR/XOR, shifts or remainders.
+        for operand in (node.left, node.right):
+            if (isinstance(operand, ast.Constant) and type(operand.value) is int
+                    and 0 <= operand.value <= _MAX):
+                return 0, operand.value
     lhs = _interval(node.left, known)
     rhs = _interval(node.right, known)
     if lhs is None or rhs is None:
