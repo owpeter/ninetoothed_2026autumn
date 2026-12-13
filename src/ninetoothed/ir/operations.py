@@ -83,6 +83,7 @@ def verify_operation_types(
         _load_type,
         _math_result_type,
         _matmul_type,
+        _narrow_type,
         _offset_type,
         _reduce_type,
         _select_type,
@@ -214,6 +215,13 @@ def verify_operation_types(
         )
     elif code == "linalg.transpose":
         expected = _transpose_type(values[0].type)
+    elif code == "tensor.narrow":
+        if set(operation.attrs) != {"dim", "start", "length"}:
+            raise ssa.VerificationError(f"Invalid narrow attributes at {location}.")
+        try:
+            expected = _narrow_type(values[0].type, **operation.attrs)
+        except ValueError as exc:
+            raise ssa.VerificationError(f"Invalid narrow at {location}: {exc}") from exc
     elif code == "tensor.bitcast":
         dtype = operation.attrs.get("dtype")
         source = values[0].type
@@ -469,6 +477,7 @@ for _opcode, _arity in {
     "tensor.view": 1,
     "tensor.extract": (2, None),
     "tensor.cast": (1, 2),
+    "tensor.narrow": 1,
     "tensor.bitcast": 1,
     "tensor.zeros": (0, 1),
     "tensor.empty": (0, 1),

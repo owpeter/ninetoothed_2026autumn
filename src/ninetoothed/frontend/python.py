@@ -25,6 +25,7 @@ from ninetoothed.ir.type_inference import (
     _load_type,
     _math_result_type,
     _matmul_type,
+    _narrow_type,
     _next_dtype_shape,
     _offset_type,
     _reduce_type,
@@ -1180,6 +1181,25 @@ class _ApplicationSSABuilder:
 
         name = _call_leaf_name(node.func)
 
+        if name == "narrow":
+            if (len(node.args) != 4 or node.keywords
+                    or not all(isinstance(arg, ast.Constant) and type(arg.value) is int
+                               for arg in node.args[1:])):
+                raise _lowering_error(node, "narrow requires a tile and literal dim, start, length")
+            value = self._lower_expr(node.args[0], operations, env)
+            dim, start, length = (arg.value for arg in node.args[1:])
+            try:
+                result_type = _narrow_type(value.type, dim, start, length)
+            except ValueError as exc:
+                raise _lowering_error(node, str(exc)) from exc
+            return self._emit(
+                operations,
+                "tensor.narrow",
+                operands=(value.name,),
+                attrs={"dim": dim, "start": start, "length": length},
+                result_type=result_type,
+            )
+
         if name == "bitcast":
             if len(node.args) != 2 or node.keywords:
                 raise _lowering_error(node, "bitcast requires a tensor and a fixed dtype")
@@ -1897,7 +1917,7 @@ class _ApplicationSSABuilder:
                 if result.type.dtype is not None:
                     self.precise_dtypes[result.name] = result.type.dtype
 
-        if opcode in {"tensor.view", "tensor.extract", "linalg.transpose"} and operands:
+        if opcode in {"tensor.view", "tensor.extract", "tensor.narrow", "linalg.transpose"} and operands:
             # These operations preserve the source's element dtype.
             source = operands[0]
 

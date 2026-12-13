@@ -672,6 +672,18 @@ def _bool_type(lhs: ssa.Value, rhs: ssa.Value | None = None) -> ssa.Type:
     return ssa.Type(kind="scalar", dtype="bool")
 
 
+def _narrow_type(value: ssa.Type, dim: int, start: int, length: int) -> ssa.Type:
+    """A contiguous half of a matrix tile, without an extra memory view."""
+    if (value.kind != "tensor" or len(value.shape) != 2
+            or any(type(i) is not int for i in (dim, start, length))
+            or dim not in (0, 1) or length < 1 or start not in (0, length)
+            or str(value.shape[dim]) != str(2 * length)):
+        raise ValueError("narrow requires exactly one aligned half of a matrix tile.")
+    shape = list(value.shape)
+    shape[dim] = str(length)
+    return ssa.Type(kind="tensor", shape=shape, dtype=value.dtype)
+
+
 def _transpose_type(type_: ssa.Type) -> ssa.Type:
     if type_.kind != "tensor" or len(type_.shape) < 2:
         return type_
@@ -701,5 +713,6 @@ __all__ = [
     "_promote_dtype",
     "_cast_type",
     "_bool_type",
+    "_narrow_type",
     "_transpose_type",
 ]

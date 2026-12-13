@@ -1609,6 +1609,23 @@ def _operation_expr(op: ssa.Operation, ctx: _EmitContext) -> str:
             value_coords=value_coords,
         )
 
+    if opcode == "tensor.narrow":
+        if not (
+            ctx.block_program
+            and ctx.target.vector_value_semantics
+            and ctx.program.metadata.get("schedule", {}).get("indexed_recurrence", {}).get("enabled")
+        ):
+            raise ValueError("narrow requires a Triton indexed recurrence block.")
+        # The SSA verifier checks both the split dimension and the length.
+        # Move only the two-way group dimension to the end for tl.split.
+        dim = op.attrs["dim"]
+        which = op.attrs["start"] // op.attrs["length"]
+        rows, cols = (int(n) for n in op.results[0].type.shape)
+        shape = (rows, 2, cols) if dim == 1 else (2, rows, cols)
+        order = (0, 2, 1) if dim == 1 else (1, 2, 0)
+        value = _emit_value(op.operands[0], ctx)
+        return f"tl.split(tl.permute(tl.reshape({value}, {shape}), {order}))[{which}]"
+
     if opcode == "tensor.bitcast":
         dtype = op.attrs["dtype"]
         source = ctx.value_types[op.operands[0]]
@@ -2542,7 +2559,7 @@ def _dtype_source(name: str, ctx: _EmitContext) -> _ValueType:
             dtype=declared.dtype, sample=target.dtype_sample(declared.dtype)
         )
 
-    if opcode in {"tensor.view", "tensor.extract", "linalg.transpose"}:
+    if opcode in {"tensor.view", "tensor.extract", "tensor.narrow", "linalg.transpose"}:
         return _resolve_dtype(op.operands[0], ctx)
 
     if opcode == "tensor.cast":

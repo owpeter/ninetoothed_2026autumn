@@ -872,3 +872,73 @@ def test_opt_in_hoist_emits_a_single_gather_before_the_contraction():
     assert old.index(" in range(") < old.index("tl.load(order +")
     with pytest.raises((ValueError, LoweringError), match="hoist_invariant_loads"):
         emit(1)
+
+
+def _narrow_arrange(data, out):
+    return data.tile((16, 64)), out.tile((16, 32))
+
+
+def _halves(data, out):
+    rows = data.offsets(0) & 15
+    cols = data.offsets(1) & 63
+    block = data.source[rows[:, None], cols[None, :]]
+    left = ntl.narrow(block, 1, 0, 32)
+    right = ntl.narrow(block, 1, 32, 32)
+    out = left - right
+
+
+def _narrow_args():
+    return (Tensor(shape=(16, 64), dtype="float32"), Tensor(shape=(16, 32), dtype="float32"))
+
+
+def test_indexed_narrow_split_preserves_order_and_rejects_misalignment():
+    source = lower(_narrow_arrange, _halves, _narrow_args(), backend="triton", pipeline=pipeline()).primary_source
+    assert source.count("tl.split(") == 2 * source.count("tl.store(") > 0
+    assert "(16, 2, 32)" in source and "(0, 2, 1)" in source
+    with pytest.raises((ValueError, LoweringError), match="narrow"):
+        lower(_narrow_arrange, _halves, _narrow_args(), backend="triton")
+
+    def misaligned(data, out):
+        block = data.source[data.offsets(0)[:, None], data.offsets(1)[None, :]]
+        out = ntl.narrow(block, 1, 1, 32)
+
+    def dynamic(data, out):
+        block = data.source[data.offsets(0)[:, None], data.offsets(1)[None, :]]
+        out = ntl.narrow(block, 1, data.offsets(0), 32)
+
+    def short(data, out):
+        block = data.source[data.offsets(0)[:, None], data.offsets(1)[None, :]]
+        out = ntl.narrow(block, 1, 0, 8)
+
+    def boolean_axis(data, out):
+        block = data.source[data.offsets(0)[:, None], data.offsets(1)[None, :]]
+        out = ntl.narrow(block, True, 0, 32)
+
+    for app in (misaligned, dynamic, short, boolean_axis):
+        with pytest.raises(LoweringError, match="narrow"):
+            lower(_narrow_arrange, app, _narrow_args(), backend="triton", pipeline=pipeline())
+
+
+def test_indexed_narrow_rows():
+    def arrange(data, out):
+        return data.tile((32, 32)), out.tile((16, 32))
+
+    def rows(data, out):
+        r = data.offsets(0)
+        c = data.offsets(1)
+        block = data.source[r[:, None], c[None, :]]
+        out = ntl.narrow(block, 0, 16, 16)
+
+    args = (Tensor(shape=(32, 32), dtype="float32"), Tensor(shape=(16, 32), dtype="float32"))
+    source = lower(arrange, rows, args, backend="triton", pipeline=pipeline()).primary_source
+    assert "tl.split(" in source and "(2, 16, 32)" in source and "(1, 2, 0)" in source
+
+
+@pytest.mark.parametrize("device", get_available_devices())
+def test_indexed_narrow_column_values(device):
+    kernel = make(_narrow_arrange, _halves, _narrow_args(), backend="triton",
+                  pipeline=pipeline(), num_warps=1, num_stages=1, max_num_configs=1)
+    data = torch.randn((16, 64), dtype=torch.float32, device=device)
+    out = torch.empty((16, 32), dtype=data.dtype, device=device)
+    kernel(data, out)
+    assert torch.equal(out, data[:, :32] - data[:, 32:])

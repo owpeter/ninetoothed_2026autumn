@@ -66,6 +66,7 @@ def pure_expression(operation):
             "tensor.stride",
             "tensor.cast",
             "tensor.bitcast",
+            "tensor.narrow",
             "tensor.extract",
             "tensor.view",
             "tensor.zeros",
