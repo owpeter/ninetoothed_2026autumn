@@ -413,3 +413,48 @@ def test_static_trip_count_from_tile_divisions():
     assert "tl.static_range(0, 4, 1)" in code(4)
     assert "tl.static_range" not in code(3)
     assert "tl.static_range" not in code(0)
+
+
+def test_opt_in_dot_accumulator_on_matching_fp32_loop_carry():
+    def arrange(lhs, rhs, out):
+        return lhs.tile((16, 16)), rhs, out.tile((16, 16))
+
+    def application(lhs, rhs, out):
+        rows = out.offsets(0)
+        cols = out.offsets(1)
+        acc = ntl.zeros(out.shape, dtype=ntl.float32)
+        for i in range(4):
+            ids = i * 16 + lhs.offsets(1) % 16
+            a = lhs.source[rows[:, None], ids[None, :]]
+            b = rhs.source[cols[None, :], ids[:, None]]
+            acc = acc + ntl.dot(a, b)
+        out = acc
+
+    def multiple_uses(lhs, rhs, out):
+        rows = out.offsets(0)
+        cols = out.offsets(1)
+        acc = ntl.zeros(out.shape, dtype=ntl.float32)
+        for i in range(4):
+            ids = i * 16 + lhs.offsets(1) % 16
+            a = lhs.source[rows[:, None], ids[None, :]]
+            b = rhs.source[cols[None, :], ids[:, None]]
+            term = ntl.dot(a, b)
+            acc = (acc + term) + term * term
+        out = acc
+
+    def code(dtype, fuse, app=application):
+        args = (Tensor(shape=(16, 64), dtype=dtype), Tensor(shape=(16, 64), dtype=dtype),
+                Tensor(shape=(16, 16), dtype="float32"))
+        return lower(arrange, app, args, backend="triton", pipeline=pipeline(),
+                     pass_options={PASS: {"fuse_dot_accumulator": fuse}}).primary_source
+
+    for dtype in ("bfloat16", "float16"):
+        fused = code(dtype, True)
+        assert fused.count("tl.dot(") == 1
+        assert ", acc=" in fused
+        assert ", acc=" not in code(dtype, False)
+    assert ", acc=" not in code("float32", True)
+    assert ", acc=" not in code("bfloat16", True, multiple_uses)
+    for invalid in (0, 1, None, "yes"):
+        with pytest.raises(ValueError, match="boolean"):
+            code("bfloat16", invalid)

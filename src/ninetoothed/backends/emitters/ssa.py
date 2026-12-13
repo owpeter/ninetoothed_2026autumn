@@ -1637,6 +1637,15 @@ def _constructor_value(op: ssa.Operation, value: str, ctx: _EmitContext) -> str:
 
 
 def _binary_expr(operator: str, op: ssa.Operation, ctx: _EmitContext) -> str:
+    if operator == "add" and ctx.block_program and ctx.target.vector_value_semantics and op.results:
+        indexed = ctx.program.metadata.get("schedule", {}).get("indexed_recurrence", {})
+        if op.results[0].name in indexed.get("dot_accumulators", ()):
+            acc, product = op.operands
+            dot = ctx.operations[product]
+            types = {_resolved_dot_operand_dtype(name, ctx) for name in dot.operands}
+            if types in ({"float16"}, {"bfloat16"}):
+                return _emit_linalg_dot(dot, ctx, accumulator=_emit_value(acc, ctx))
+
     if (
         ctx.target.c_style_syntax
         and operator in {"mul", "multiply"}
@@ -1657,7 +1666,8 @@ def _binary_expr(operator: str, op: ssa.Operation, ctx: _EmitContext) -> str:
 
 
 def _emit_linalg_dot(
-    op: ssa.Operation, ctx: _EmitContext, coords: tuple[str, ...] | None = None
+    op: ssa.Operation, ctx: _EmitContext, coords: tuple[str, ...] | None = None,
+    *, accumulator: str | None = None,
 ) -> str:
     if len(op.operands) < 2 or not op.results:
         return ctx.target.call(
@@ -1669,7 +1679,7 @@ def _emit_linalg_dot(
     rhs_axes = _value_axes(rhs, ctx)
     result_axes = tuple(str(dim) for dim in op.results[0].type.shape)
 
-    if ctx.native_block_program and len(lhs_axes) == 2 and len(rhs_axes) == 2:
+    if accumulator is None and ctx.native_block_program and len(lhs_axes) == 2 and len(rhs_axes) == 2:
         result = ctx.target.emit_block_dot(op, ctx, coords=coords)
 
         if result is not None:
@@ -1680,6 +1690,8 @@ def _emit_linalg_dot(
         rhs_value = _emit_element(rhs, ctx.target.block_coords(rhs_axes), ctx)
         args = ctx.target.coerce_dot_args(op, (lhs_value, rhs_value), ctx)
 
+        if accumulator is not None:
+            args = (*args, accumulator)
         return ctx.target.call("block_dot", args)
 
     if not lhs_axes or not rhs_axes:

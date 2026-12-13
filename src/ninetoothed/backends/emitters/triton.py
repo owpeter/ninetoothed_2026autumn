@@ -245,6 +245,9 @@ class TritonTarget(EmitterTarget):
         if name == "load" and args:
             return f"tl.load({args[0]})"
 
+        if name == "block_dot" and len(args) == 3:
+            return f"tl.dot({args[0]}, {args[1]}, acc={args[2]})"
+
         if name == "block_dot" and len(args) == 2:
             return f"tl.dot({args[0]}, {args[1]})"
 
