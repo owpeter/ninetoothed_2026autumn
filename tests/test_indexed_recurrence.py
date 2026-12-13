@@ -798,3 +798,77 @@ def test_range_proof_reduces_one_lane_program_vectors_without_trusting_data():
         assert guarded(f"tl.{op}(indices, axis=0, return_indices=True)")
         assert guarded(f"tl.{op}(dynamic_rows, axis=0)")
     assert guarded("tl.sum(indices, axis=0)")
+
+
+def test_fixed_gather_does_not_cross_a_branch_or_lose_masks():
+    from ninetoothed.backends.emitters.triton_invariants import hoist_invariant_loads
+
+    for iterator in ("range", "tl.static_range"):
+        body = ("width = 128 // 32\n"
+                "if expert >= 0:\n"
+                f"    for i in {iterator}(0, width, 1):\n"
+                "        lane = tl.program_id(0) * 16 + tl.arange(0, 16)\n"
+                "        row = tl.load(order + lane, mask=lane < size, other=0)\n"
+                "        col = i * 32 + tl.arange(0, 32)\n"
+                "        val = tl.load(x + row[:, None] + col[None, :])\n"
+                "        acc = tl.dot(val, rhs, acc=acc)")
+        changed = hoist_invariant_loads(body)
+        assert changed.index("if expert") < changed.index("lane =") < changed.index("row =")
+        assert changed.index("row =") < changed.index("for i") < changed.index("col =") < changed.index("val =")
+        assert "mask=lane < size, other=0" in changed
+        assert hoist_invariant_loads(changed) == changed
+
+
+def test_invariant_index_read_keeps_indirect_carries_and_zero_trip_loops():
+    from ninetoothed.backends.emitters.triton_invariants import hoist_invariant_loads
+
+    source = ("for i in range(0, 4, 1):\n"
+              "    first = tl.load(offsets + base)\n"
+              "    value = tl.load(data + i + first)\n"
+              "    acc = acc + value")
+    for text in (source.replace(", 4,", ", 0,"), source.replace(", 4,", ", n,"),
+                 source.replace(", 4,", ", 1,"), source.replace(", 1):", ", 2):"),
+                 source.replace("base)", "base, volatile=True)"),
+                 source.replace("base)", "base + acc)"),
+                 source.replace("base)", "base, mask=i < n)"),
+                 source.replace("base)", "base + i)"),
+                 source.replace("tl.load(data", "opaque(data"),
+                 source + "\n    tl.store(data, acc)",
+                 source + "\n    other = tl.atomic_add(data, acc)",
+                 source + "\n    base = value",
+                 source + "\n    first = acc",
+                 source.replace("    first", "    prev = first\n    first"),
+                 source.replace("    first", "    if i:\n        first")):
+        assert hoist_invariant_loads(text) == text
+
+
+def test_opt_in_hoist_emits_a_single_gather_before_the_contraction():
+    def arrange(x, w, order, out):
+        w = w.tile((16, 16))
+        return x, w, order, out.tile((16, 16))
+
+    def application(x, w, order, out):
+        tokens = order.source[out.offsets(0)]
+        cols = out.offsets(1)
+        offsets = w.offsets(0) % 16
+        acc = ntl.zeros(out.shape, dtype=ntl.float32)
+        for step in range(4):
+            k = 16 * step + offsets
+            a = x.source[tokens[:, None], k[None, :]]
+            acc = acc + ntl.dot(a, w.source[k[:, None], cols[None, :]])
+        out = acc
+
+    def emit(flag):
+        args = (Tensor(shape=(None, 64), dtype="bfloat16"), Tensor(shape=(64, 16), dtype="bfloat16"),
+                Tensor(1, dtype="int32"), Tensor(shape=(None, 16), dtype="float32"))
+        options = {"hoist_invariant_loads": flag, "elide_static_masks": True}
+        return lower(arrange, application, args, backend="triton", pipeline=pipeline(),
+                     pass_options={PASS: options}).primary_source
+
+    hoisted = emit(True)
+    assert hoisted.index("tl.load(order +") < hoisted.index(" in range(") < hoisted.index("tl.load(x +")
+    assert hoisted.count("tl.load(order +") == 1
+    old = emit(False)
+    assert old.index(" in range(") < old.index("tl.load(order +")
+    with pytest.raises((ValueError, LoweringError), match="hoist_invariant_loads"):
+        emit(1)

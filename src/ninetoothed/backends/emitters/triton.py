@@ -716,6 +716,10 @@ class TritonTarget(EmitterTarget):
             launch_grid = f"({program_count},)"
 
         if not uses_grid_stride_loop:
+            if context.block_program and schedule.get("indexed_recurrence", {}).get("hoist_invariant_loads"):
+                from .triton_invariants import hoist_invariant_loads
+
+                body = hoist_invariant_loads(body)
             if context.block_program and schedule.get("indexed_recurrence", {}).get("elide_static_masks"):
                 from .triton_bounds import elide_static_load_masks
 
