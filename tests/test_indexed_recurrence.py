@@ -569,3 +569,94 @@ tl.store(dst + i, y, mask=(i < 512))"""
     for expr in ("expert", "expert & 512", "expert & high", "expert & -1", "expert & mask", "expert | 511",
                  "expert ^ 511", "expert % 512", "(expert & 511) + 1", "expert & 0xffffffff"):
         assert process(expr).count("mask=") == 3
+
+
+def _slide_tiles(state, out):
+    return state, out.tile((16,))
+
+
+def _slide(state, out):
+    rows = out.offsets(0)
+    old = state.source[rows, 0]
+    other = state.source[rows, 1]
+    state.source[rows, 0] = other
+    new = state.source[rows, 0]
+    state.source[rows, 1] = old
+    out = old + new
+
+
+def _branch_slide(state, out):
+    rows = out.offsets(0)
+    acc = ntl.zeros(out.shape, dtype=ntl.float32)
+    for k in range(2):
+        acc = acc + state.source[rows, k]
+    total = ntl.sum(acc, axis=0)
+    result = acc + total
+    if ntl.min(rows, axis=0) < 16:
+        for i in range(2):
+            left = state.source[rows, 0]
+            right = state.source[rows, 1]
+            state.source[rows, 0] = right
+            state.source[rows, 1] = left
+            result = result + left + total
+    out = result
+
+
+def _delayed_select(state, out):
+    rows = out.offsets(0)
+    saved = state.source[rows, 0]
+    if ntl.min(rows, axis=0) >= 16:
+        saved = state.source[rows, 1]
+    state.source[rows, 1] = state.source[rows, 0]
+    out = saved
+
+
+def _slide_args():
+    return (Tensor(shape=(32, 2), dtype="float32"), Tensor(shape=(32,), dtype="float32"))
+
+
+def test_same_source_reads_stay_on_their_side_of_a_store():
+    source = lower(_slide_tiles, _slide, _slide_args(), backend="triton",
+                   pipeline=pipeline()).primary_source
+    events = [line.strip().startswith("tl.store(") for line in source.splitlines()
+              if "tl.load(state +" in line or "tl.store(state +" in line]
+    assert events == [False, False, True, False, True]
+
+
+def test_indexed_read_in_a_yielding_region_precedes_the_next_store():
+    source = lower(_slide_tiles, _delayed_select, _slide_args(), backend="triton",
+                   pipeline=pipeline()).primary_source
+    assert source.count("tl.load(state +") >= 2
+    assert source.rindex("tl.load(state +") < source.index("tl.store(state +")
+
+
+def test_indexed_loop_carry_is_shared_and_nested_history_precedes_stores():
+    source = lower(_slide_tiles, _branch_slide, _slide_args(), backend="triton",
+                   pipeline=pipeline()).primary_source
+    assert source.count("tl.sum(") == 1
+    assert source.count(" in range(") == 2
+    assert source.count("tl.load(state +") == 3
+    assert source.rindex("tl.load(state +") < source.index("tl.store(state +")
+
+
+@pytest.mark.parametrize("device", get_available_devices())
+@pytest.mark.parametrize("app", (_slide, _branch_slide, _delayed_select))
+def test_indexed_history_runtime(device, app):
+    kernel = make(_slide_tiles, app, _slide_args(), backend="triton", pipeline=pipeline(),
+                  num_warps=1, num_stages=1, max_num_configs=1)
+    state = torch.arange(64, dtype=torch.float32, device=device).reshape(32, 2)
+    ref = state.clone()
+    out = torch.empty(32, dtype=state.dtype, device=device)
+    kernel(state, out)
+    expected = ref.sum(-1)
+    if app is _slide:
+        ref = ref.flip(-1)
+    elif app is _delayed_select:
+        expected = torch.cat((ref[:16, 0], ref[16:, 1]))
+        ref[:, 1] = ref[:, 0]
+    else:
+        total = expected.reshape(2, 16).sum(-1).repeat_interleave(16)
+        expected += total
+        expected[:16] += ref[:16].sum(-1) + 2 * total[:16]
+    torch.testing.assert_close(out, expected, rtol=0, atol=0)
+    torch.testing.assert_close(state, ref, rtol=0, atol=0)

@@ -85,6 +85,7 @@ class EmitContext:
     vector_program: bool = False
     reduction_lane: str | None = None
     cooperative_reduction_program: bool = False
+    ordered_values: frozenset[str] = frozenset()
     scheduled_reductions: frozenset[str] = frozenset()
     reduction_schedule: Mapping[str, Any] | None = None
     tensor_buffers: Mapping[str, tuple[str, tuple[str, ...]]] = field(
@@ -144,6 +145,7 @@ class EmitContext:
             "vector_program": self.vector_program,
             "reduction_lane": self.reduction_lane,
             "cooperative_reduction_program": self.cooperative_reduction_program,
+            "ordered_values": self.ordered_values,
             "scheduled_reductions": self.scheduled_reductions,
             "reduction_schedule": self.reduction_schedule,
             "tensor_buffers": self.tensor_buffers,

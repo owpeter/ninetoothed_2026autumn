@@ -942,6 +942,11 @@ def _render_body(
         reduction_schedule=reduction_schedule,
     )
 
+    if block_program and (
+        ctx.program.metadata.get("schedule", {}).get("indexed_recurrence", {}).get("enabled")
+    ):
+        ctx.ordered_values = _ordered_indexed_values(operations, outputs, op_by_result)
+
     _prepare_scalar_carry_analysis(operations, ctx)
 
     if vector_program and reduction_schedule is not None:
@@ -959,7 +964,7 @@ def _render_body(
         return "\n".join(ctx.lines)
 
     for op in operations:
-        if _is_top_level_effect(op):
+        if _emit_in_order(op, ctx):
             _emit_operation(op, ctx)
 
     if not ctx.lines:
@@ -1076,6 +1081,47 @@ def _emit_cooperative_scalar_store(
 
     if ctx.target.c_style_syntax:
         ctx.lines.append("}")
+
+
+def _ordered_indexed_values(operations, outputs, producers):
+    """Keep reads of a written source and their enclosing regions in SSA order.
+
+    Indexed blocks have explicit coordinates, so the value has the same
+    meaning in the defining region and each child. Preserve its snapshot
+    before a subsequent store, even if only the region yield needs it.
+    A loop followed by a reduction can likewise be computed once in its
+    defining region instead of being cloned in every consuming branch.
+    """
+    ordered = set()
+
+    def visit(ops):
+        reads = False
+        for op in ops:
+            snapshot = (
+                op.opcode == "tensor.extract"
+                and op.attrs.get("source")
+                and op.operands[0] in outputs
+            )
+            for region in op.regions:
+                if visit(region.operations):
+                    snapshot = True
+            if snapshot:
+                reads = True
+                ordered.update(result.name for result in op.results)
+            elif op.opcode.startswith("reduce."):
+                operand = producers.get(op.operands[0])
+                if operand is not None and operand.opcode == "scf.for":
+                    ordered.update(result.name for result in op.results)
+        return reads
+
+    visit(operations)
+    return frozenset(ordered)
+
+
+def _emit_in_order(op, ctx):
+    return _is_top_level_effect(op) or (
+        bool(ctx.ordered_values) and any(r.name in ctx.ordered_values for r in op.results)
+    )
 
 
 def _is_top_level_effect(op: ssa.Operation) -> bool:
@@ -3476,7 +3522,7 @@ def _emit_scf_for(local: str, op: ssa.Operation, ctx: _EmitContext) -> str | Non
             yields = inner_op.operands
             continue
 
-        if _is_top_level_effect(inner_op):
+        if _emit_in_order(inner_op, body):
             _emit_operation(inner_op, body)
 
     # Materialize multi-result control flow once before projecting its yields.
@@ -3597,7 +3643,7 @@ def _emit_if_regions(op, condition, ctx, emit_yields=None):
                 yields = inner_op.operands
                 continue
 
-            if _is_top_level_effect(inner_op):
+            if _emit_in_order(inner_op, child):
                 _emit_operation(inner_op, child)
 
         if emit_yields is not None:
@@ -3826,7 +3872,7 @@ def _region_yield(
             yielded = op.operands[result_index] if op.operands else None
             continue
 
-        if _is_top_level_effect(op):
+        if _emit_in_order(op, child):
             _emit_operation(op, child)
 
     if yielded is None:
