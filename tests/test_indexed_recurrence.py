@@ -229,3 +229,52 @@ def test_indexed_reduction_uses_explicit_broadcast_domain(device, batch):
     expected = x * torch.rsqrt(x.square().mean(-1, keepdim=True) + 1e-6) * weight
     kernel(x, weight, 1e-6, x)
     torch.testing.assert_close(x, expected)
+
+
+def cube_arrangement(x, out):
+    return x.tile((4, 8, 16)), out.tile((8,))
+
+
+def cube_application(x, out):
+    planes = x.offsets(0) % 4
+    cols = out.offsets(0)
+    features = x.offsets(2) % 16
+    values = x.source[planes[:, None, None], cols[None, :, None], features[None, None, :]]
+    out = ntl.sum(ntl.sum(values, axis=2), axis=0)
+
+
+def cube_args():
+    return Tensor(shape=(4, 8, 16), dtype="float32"), Tensor(shape=(8,), dtype="float32")
+
+
+def test_rank_three_indexed_gather_is_explicit_and_bounded():
+    def compile_tile(**options):
+        return lower(cube_arrangement, cube_application, cube_args(), backend="triton",
+                     pipeline=pipeline(), pass_options={PASS: options})
+
+    with pytest.raises(ValueError, match="block budget"):
+        compile_tile()
+    with pytest.raises(ValueError, match="block budget"):
+        compile_tile(max_block_rank=3, max_block_elements=256)
+    result = compile_tile(max_block_rank=3, max_block_elements=512)
+    schedule = result.metadata["ssa_metadata"]["schedule"]["indexed_recurrence"]
+    assert schedule["max_block_rank"] == 3
+    assert schedule["max_block_elements"] == 512
+
+
+@pytest.mark.parametrize("value", (0, 1, 4, True, 3.0, "3", None))
+def test_invalid_indexed_gather_rank(value):
+    with pytest.raises(ValueError, match="max_block_rank"):
+        lower(cube_arrangement, cube_application, cube_args(), backend="triton",
+              pipeline=pipeline(), pass_options={PASS: {"max_block_rank": value}})
+
+
+@pytest.mark.parametrize("device", get_available_devices())
+def test_rank_three_indexed_gather_execution(device):
+    fn = make(cube_arrangement, cube_application, cube_args(), backend="triton",
+              pipeline=pipeline(), pass_options={PASS: {"max_block_rank": 3}},
+              num_warps=2, num_stages=1, max_num_configs=1)
+    data = torch.arange(4 * 8 * 32, device=device, dtype=torch.float32).reshape(4, 8, 32)[:, :, ::2]
+    out = torch.empty(8, device=device, dtype=torch.float32)
+    fn(data, out)
+    torch.testing.assert_close(out, data.sum((0, 2)), atol=0, rtol=0)
