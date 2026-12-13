@@ -214,6 +214,16 @@ def verify_operation_types(
         )
     elif code == "linalg.transpose":
         expected = _transpose_type(values[0].type)
+    elif code == "tensor.bitcast":
+        dtype = operation.attrs.get("dtype")
+        source = values[0].type
+        if (
+            source.kind != "tensor"
+            or set(operation.attrs) != {"dtype"}
+            or (source.dtype, dtype) not in (("float32", "int32"), ("int32", "float32"))
+        ):
+            raise ssa.VerificationError(f"Invalid FP32/int32 bitcast at {location}.")
+        expected = _cast_type(source, dtype)
     elif code == "tensor.cast":
         ref = operation.attrs.get("dtype_ref")
         dtype = (
@@ -459,6 +469,7 @@ for _opcode, _arity in {
     "tensor.view": 1,
     "tensor.extract": (2, None),
     "tensor.cast": (1, 2),
+    "tensor.bitcast": 1,
     "tensor.zeros": (0, 1),
     "tensor.empty": (0, 1),
     "tensor.full": (1, 2),

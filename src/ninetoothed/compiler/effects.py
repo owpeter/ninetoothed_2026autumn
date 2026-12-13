@@ -45,7 +45,7 @@ def is_pointwise_expression(operation):
     return not operation.regions and (
         operation.opcode.startswith(("arith.", "cmp."))
         or (operation.opcode.startswith("math.") and operation.opcode != "math.rand")
-        or operation.opcode in {"tensor.cast", "select.where"}
+        or operation.opcode in {"tensor.cast", "tensor.bitcast", "select.where"}
         or operation.opcode.startswith("call.")
         and operation.opcode[5:] in _POINTWISE_CALLS
     )
@@ -65,6 +65,7 @@ def pure_expression(operation):
             "shape.dim",
             "tensor.stride",
             "tensor.cast",
+            "tensor.bitcast",
             "tensor.extract",
             "tensor.view",
             "tensor.zeros",

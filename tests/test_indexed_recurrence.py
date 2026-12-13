@@ -660,3 +660,61 @@ def test_indexed_history_runtime(device, app):
         expected[:16] += ref[:16].sum(-1) + 2 * total[:16]
     torch.testing.assert_close(out, expected, rtol=0, atol=0)
     torch.testing.assert_close(state, ref, rtol=0, atol=0)
+
+
+def _pattern_tile(data, out):
+    return data, out.tile((16,))
+
+
+def _pattern_round_trip(data, out):
+    x = data.source[out.offsets(0)]
+    bits = ntl.bitcast(x, ntl.int32)
+    out = ntl.bitcast(bits, ntl.float32)
+
+
+def _pattern_args():
+    return (Tensor(shape=(32,), dtype="float32"), Tensor(shape=(32,), dtype="float32"))
+
+
+def test_indexed_fp32_bitcast_and_inverse():
+    source = lower(_pattern_tile, _pattern_round_trip, _pattern_args(),
+                   backend="triton", pipeline=pipeline()).primary_source
+    # Contiguous and strided paths each emit exactly one conversion pair.
+    paths = source.count("tl.store(")
+    assert paths >= 1
+    assert source.count(".to(tl.int32, bitcast=True)") == paths
+    assert source.count(".to(tl.float32, bitcast=True)") == paths
+    with pytest.raises((ValueError, LoweringError), match="bitcast"):
+        lower(_pattern_tile, _pattern_round_trip, _pattern_args(), backend="triton")
+
+
+def test_indexed_bitcast_rejects_width_mismatch_and_numeric_option():
+    def wrong_width(data, out):
+        out = ntl.bitcast(data.source[out.offsets(0)], ntl.int64)
+
+    def wrong_source(data, out):
+        out = ntl.bitcast(data.source[out.offsets(0)].to(ntl.bfloat16), ntl.int32)
+
+    def same_type(data, out):
+        out = ntl.bitcast(data.source[out.offsets(0)], ntl.float32)
+
+    def no_dtype(data, out):
+        out = ntl.bitcast(data.source[out.offsets(0)])
+
+    def ambiguous(data, out):
+        out = data.source[out.offsets(0)].to(ntl.int32, bitcast=True)
+
+    for app in (wrong_width, wrong_source, same_type, no_dtype, ambiguous):
+        with pytest.raises(LoweringError, match="bitcast"):
+            lower(_pattern_tile, app, _pattern_args(), backend="triton", pipeline=pipeline())
+
+
+@pytest.mark.parametrize("device", get_available_devices())
+def test_indexed_bitcast_preserves_payloads(device):
+    kernel = make(_pattern_tile, _pattern_round_trip, _pattern_args(), backend="triton",
+                  pipeline=pipeline(), num_warps=1, num_stages=1, max_num_configs=1)
+    bits = torch.tensor([0, -2147483648, 1, 0x3f800000, 0x3f800001, 0x7fc12345,
+                         0x7f800000, -8388608] * 4, dtype=torch.int32, device=device)
+    out = torch.empty_like(bits)
+    kernel(bits.view(torch.float32), out.view(torch.float32))
+    assert torch.equal(bits, out)

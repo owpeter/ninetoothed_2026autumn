@@ -440,3 +440,31 @@ def test_source_offset_type_tracks_template_dependencies():
 
     with pytest.raises(LoweringError, match=r"Offsets\(\) after indexing"):
         _offset_type(chained, 0)
+
+
+@pytest.mark.parametrize(
+    "source_dtype, target_dtype, out_dtype, size, valid",
+    (
+        ("float32", "int32", "int32", "16", True),
+        ("int32", "float32", "float32", "16", True),
+        ("float32", "float32", "float32", "16", False),
+        ("bfloat16", "int32", "int32", "16", False),
+        ("float32", "int32", "int32", "8", False),
+        ("float32", "int32", "float32", "16", False),
+        ("int32", "float64", "float64", "16", False),
+        ("float32", ["int32"], "int32", "16", False),
+        (None, "float32", "float32", "16", False),
+    ),
+)
+def test_bitcast_verifies_width_shape_and_declared_dtype(source_dtype, target_dtype, out_dtype, size, valid):
+    source = ssa.Value(name="x", type=ssa.Type(kind="tensor", shape=("16",), dtype=source_dtype))
+    out = ssa.Value(name="%out", type=ssa.Type(kind="tensor", shape=(size,), dtype=out_dtype))
+    conversion = ssa.Operation(opcode="tensor.bitcast", operands=("x",), results=(out,),
+                               attrs={"dtype": target_dtype})
+    program = ssa.Program(kind="conversion", inputs=(source,), outputs=(out,),
+                          blocks=(ssa.Block(operations=(conversion,)),))
+    if valid:
+        assert ssa.verify_program(program, strict_types=True) is program
+    else:
+        with pytest.raises(ssa.VerificationError):
+            ssa.verify_program(program, strict_types=True)

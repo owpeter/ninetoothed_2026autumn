@@ -223,6 +223,9 @@ def _dtype(operation, operands, visible, result, conditions):
     if operation.attrs.get("preserve_dtype"):
         return visible[operation.attrs["preserve_dtype"]].type.dtype
 
+    if code == "tensor.bitcast":
+        return operation.attrs["dtype"]
+
     if code == "tensor.cast":
         ref = operation.attrs.get("dtype_ref")
 

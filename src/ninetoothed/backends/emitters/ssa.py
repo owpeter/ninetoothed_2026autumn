@@ -1609,6 +1609,20 @@ def _operation_expr(op: ssa.Operation, ctx: _EmitContext) -> str:
             value_coords=value_coords,
         )
 
+    if opcode == "tensor.bitcast":
+        dtype = op.attrs["dtype"]
+        source = ctx.value_types[op.operands[0]]
+        if not (
+            ctx.block_program
+            and ctx.target.vector_value_semantics
+            and ctx.program.metadata.get("schedule", {}).get("indexed_recurrence", {}).get("enabled")
+            and (source.dtype, dtype) in (("float32", "int32"), ("int32", "float32"))
+            and op.results[0].type.dtype == dtype
+        ):
+            raise ValueError("FP32/int32 bitcast requires a Triton indexed recurrence block.")
+        value = _emit_value(op.operands[0], ctx)
+        return f"({value}).to(tl.{dtype}, bitcast=True)"
+
     if opcode == "tensor.cast":
         return _cast_value(op, _emit_value(op.operands[0], ctx), ctx)
 
@@ -2504,7 +2518,7 @@ def _dtype_source(name: str, ctx: _EmitContext) -> _ValueType:
 
     if declared.dtype is not None and (
         target.c_style_syntax
-        or opcode in {"tensor.cast", "tensor.zeros", "tensor.empty", "tensor.full"}
+        or opcode in {"tensor.cast", "tensor.bitcast", "tensor.zeros", "tensor.empty", "tensor.full"}
     ):
         return _ValueType(
             dtype=declared.dtype, sample=target.dtype_sample(declared.dtype)

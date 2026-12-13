@@ -1180,6 +1180,27 @@ class _ApplicationSSABuilder:
 
         name = _call_leaf_name(node.func)
 
+        if name == "bitcast":
+            if len(node.args) != 2 or node.keywords:
+                raise _lowering_error(node, "bitcast requires a tensor and a fixed dtype")
+            value = self._lower_expr(node.args[0], operations, env)
+            target = self._lower_expr(node.args[1], operations, env)
+            dtype = target.type.dtype
+            if (
+                value.type.kind != "tensor"
+                or target.type.kind != "dtype"
+                or target.name in self.dtype_refs
+                or (value.type.dtype, dtype) not in {("float32", "int32"), ("int32", "float32")}
+            ):
+                raise _lowering_error(node, "bitcast requires a float32/int32 tensor pair")
+            return self._emit(
+                operations,
+                "tensor.bitcast",
+                operands=(value.name,),
+                attrs={"dtype": dtype},
+                result_type=_cast_type(value.type, dtype),
+            )
+
         if name == "cast":
             if len(node.args) != 2 or node.keywords:
                 raise _lowering_error(
@@ -1241,6 +1262,8 @@ class _ApplicationSSABuilder:
         receiver = self._lower_tensor_ref(node.func.value, operations, env)
 
         if method == "to":
+            if any(keyword.arg == "bitcast" for keyword in node.keywords):
+                raise _lowering_error(node, "use bitcast(value, dtype) for bit reinterpretation")
             if not node.args:
                 raise _lowering_error(node, "`to()` requires a destination dtype")
 
@@ -1863,7 +1886,7 @@ class _ApplicationSSABuilder:
             )
         )
 
-        if opcode == "tensor.cast":
+        if opcode in {"tensor.cast", "tensor.bitcast"}:
             if result.type.dtype is not None:
                 self.precise_dtypes[result.name] = result.type.dtype
 
