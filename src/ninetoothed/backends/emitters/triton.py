@@ -663,7 +663,7 @@ class TritonTarget(EmitterTarget):
         mask = (
             "True"
             if context.block_program or context.scalar_program
-            else f"offsets < ({context.total})"
+            else f"{self.offsets_name} < ({context.total})"
         )
 
         if uses_grid_stride_loop:
@@ -686,9 +686,9 @@ class TritonTarget(EmitterTarget):
             kernel_body = (
                 f"for {program_id} in tl.range(tl.program_id(0), "
                 f"{kernel_logical_total}, tl.num_programs(0)):\n"
-                f"    offsets = {offsets}\n"
-                f"    {self.index_name} = offsets\n"
-                f"    mask = {mask}\n"
+                f"    {self.offsets_name} = {offsets}\n"
+                f"    {self.index_name} = {self.offsets_name}\n"
+                f"    {self.mask_name} = {mask}\n"
                 f"{common.indent_block(body, '    ')}"
             )
             launch_guard = (
@@ -705,9 +705,9 @@ class TritonTarget(EmitterTarget):
 
         if not uses_grid_stride_loop:
             kernel_body = (
-                f"offsets = {offsets}\n"
-                f"{self.index_name} = offsets\n"
-                f"mask = {mask}\n"
+                f"{self.offsets_name} = {offsets}\n"
+                f"{self.index_name} = {self.offsets_name}\n"
+                f"{self.mask_name} = {mask}\n"
                 f"{body}"
             )
 

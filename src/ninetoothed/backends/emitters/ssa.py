@@ -370,15 +370,23 @@ def _render_source(
     )
     parameter_names = frozenset((*variables, *outputs, *shape_params))
 
-    if "index" in parameter_names:
-        index_name = "__nt_index"
+    # Keep public argument names stable. A tensor named "offsets" or "mask"
+    # must not be rebound to a scalar/vector in the Triton launch prologue.
+    private_names = {"index_name": target.index_name}
+    if target.vector_value_semantics:
+        private_names.update(offsets_name=target.offsets_name, mask_name=target.mask_name)
+    renames = {}
+    for field, name in private_names.items():
+        if name not in parameter_names:
+            continue
+        candidate = f"__nt_{name}"
         suffix = 0
-
-        while index_name in parameter_names:
+        while candidate in parameter_names:
             suffix += 1
-            index_name = f"__nt_index_{suffix}"
-
-        target = replace(target, index_name=index_name)
+            candidate = f"__nt_{name}_{suffix}"
+        renames[field] = candidate
+    if renames:
+        target = replace(target, **renames)
 
     recurrence = program.metadata.get("schedule", {}).get("indexed_recurrence", {})
     output = recurrence["anchor"] if recurrence.get("enabled") else (
@@ -507,7 +515,7 @@ def _render_source(
         ) = _reduction_program_domain(
             reduction_schedule,
             target,
-            "offsets" if vector_reduction_program else "0",
+            target.offsets_name if vector_reduction_program else "0",
             group=row_group if group_mapping == "cooperative-loop" else None,
         )
     elif group_mapping == "scalar-tile":
@@ -895,7 +903,7 @@ def _render_body(
         mask_expr=(
             "nt_matrix_active"
             if native_block_program
-            else "mask"
+            else target.mask_name
             if target.vector_value_semantics and not block_program
             else None
         ),
@@ -926,7 +934,7 @@ def _render_body(
         native_block_program=native_block_program,
         layout_contiguous=layout_contiguous,
         vector_program=vector_program,
-        reduction_lane="offsets" if reduction_schedule is not None else None,
+        reduction_lane=target.offsets_name if reduction_schedule is not None else None,
         cooperative_reduction_program=cooperative_reduction_program,
         scheduled_reductions=frozenset(
             str(result) for result in (reduction_schedule or {}).get("reductions", ())
@@ -3862,7 +3870,7 @@ def _index_expr_is_vector(source_index: str, ctx: _EmitContext) -> bool:
 
     return bool(
         ctx.target.index_name in symbols
-        or "offsets" in symbols
+        or ctx.target.offsets_name in symbols
         or "tl.arange(" in source_index
     )
 

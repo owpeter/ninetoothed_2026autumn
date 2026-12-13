@@ -278,3 +278,35 @@ def test_rank_three_indexed_gather_execution(device):
     out = torch.empty(8, device=device, dtype=torch.float32)
     fn(data, out)
     torch.testing.assert_close(out, data.sum((0, 2)), atol=0, rtol=0)
+
+
+def reserved_arrangement(hidden, offsets, mask, index, __nt_offsets):
+    __nt_offsets = __nt_offsets.tile((1, 16))
+    __nt_offsets.dtype = __nt_offsets.dtype.squeeze(0)
+    return hidden, offsets, mask, index, __nt_offsets
+
+
+def reserved_application(hidden, offsets, mask, index, __nt_offsets):
+    row = __nt_offsets.offsets(0)
+    col = __nt_offsets.offsets(1)
+    end = offsets.source[row + 1]
+    pick = ntl.where(mask.source[row] > 0, end - 1, index.source[row])
+    __nt_offsets = hidden.source[pick, col]
+
+
+def test_indexed_offsets_argument_is_not_rebound_in_prologue():
+    import ast
+
+    spec = (Tensor(shape=(None, 16), dtype="bfloat16"), Tensor(1, dtype="int32"),
+            Tensor(1, dtype="int32"), Tensor(1, dtype="int32"),
+            Tensor(shape=(None, 16), dtype="bfloat16"))
+    artifact = lower(reserved_arrangement, reserved_application, spec,
+                     backend="triton", pipeline=pipeline())
+    kernel = next(fn for fn in ast.parse(artifact.primary_source).body
+                  if isinstance(fn, ast.FunctionDef) and fn.name.endswith("_kernel"))
+    public = {arg.arg for arg in kernel.args.args}
+    writes = {n.id for n in ast.walk(kernel) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    assert {"index", "offsets", "mask", "__nt_offsets"} <= public
+    assert not writes & public
+    assert {"__nt_index", "__nt_offsets_1", "__nt_mask"} <= writes
+    assert "tl.load(offsets +" in artifact.primary_source

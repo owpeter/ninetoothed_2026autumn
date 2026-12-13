@@ -44,6 +44,8 @@ class EmitterTarget(ABC):
     source_route: str
     buffer_suffix: str = ""
     index_name: str = "index"
+    offsets_name: str = "offsets"
+    mask_name: str = "mask"
     entrypoint_prefix: str = "launch_"
     c_style_syntax: bool = False
     vector_value_semantics: bool = False
