@@ -779,3 +779,22 @@ def test_shared_indexed_dot_panel_loads_once():
             assert "mask=" in line
         if "tl.load(w +" in line:
             assert "mask=" not in line
+
+
+def test_range_proof_reduces_one_lane_program_vectors_without_trusting_data():
+    from ninetoothed.backends.emitters.triton_bounds import elide_static_load_masks
+
+    def guarded(expression, grid="2560"):
+        source = ("indices = tl.program_id(0) + tl.arange(0, 1)\n"
+                  f"row = {expression} // 16\n"
+                  "expert = tl.load(plan + row, mask=(row >= 0) & (row < 160), other=-1)")
+        return "mask=" in elide_static_load_masks(source, grid).splitlines()[-1]
+
+    for op in ("min", "max"):
+        expr = f"tl.{op}(indices, axis=0)"
+        assert not guarded(expr)
+        assert guarded(expr, "2561")
+        assert guarded(expr, "dynamic_size")
+        assert guarded(f"tl.{op}(indices, axis=0, return_indices=True)")
+        assert guarded(f"tl.{op}(dynamic_rows, axis=0)")
+    assert guarded("tl.sum(indices, axis=0)")

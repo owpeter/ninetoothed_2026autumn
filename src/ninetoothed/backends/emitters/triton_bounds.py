@@ -29,6 +29,13 @@ def _interval(node, known):
                or (isinstance(s, ast.Slice) and s.lower is s.upper is s.step is None)
                for s in items):
             return _interval(node.value, known)
+    # A single-axis reduction selects a value from its input. Do not
+    # infer ranges for the optional index result or other variants.
+    if ((_triton(node, "min") or _triton(node, "max"))
+            and len(node.args) == 1 and len(node.keywords) == 1
+            and node.keywords[0].arg == "axis"
+            and _interval(node.keywords[0].value, known) == (0, 0)):
+        return _interval(node.args[0], known)
     if isinstance(node, ast.Call) and not node.keywords:
         if (_triton(node, "program_id") and len(node.args) == 1
                 and _interval(node.args[0], known) == (0, 0)):
