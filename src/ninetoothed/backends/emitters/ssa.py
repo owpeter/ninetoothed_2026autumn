@@ -3536,10 +3536,21 @@ def _constant_block_bound(name: str, ctx: _EmitContext, depth=0) -> int | None:
     if op.opcode == "arith.constant":
         value = op.attrs.get("value")
         return value if type(value) is int and 0 <= value < 2**31 else None
-    if op.opcode == "shape.dim" and not op.attrs.get("source"):
+    if op.opcode == "shape.dim":
         tensor = op.operands[0]
         if tensor in ctx.tensor_infos:
-            size = _static_integer(_shape_dim(_value_axes(tensor, ctx), op.attrs.get("dim", 0)))
+            # Explicit source accesses refer to the pre-tiling shape. Never
+            # infer a dynamic source dimension from the size of its tile.
+            if op.attrs.get("source"):
+                axes = ctx.tensor_infos[tensor].source_shape
+                if not axes or "" in axes:
+                    return None
+            else:
+                axes = _value_axes(tensor, ctx)
+            dim = int(op.attrs.get("dim", 0))
+            if not -len(axes) <= dim < len(axes):
+                return None
+            size = _static_integer(_shape_dim(axes, dim))
             if size is not None and 0 < size < 2**31:
                 return size
     if op.opcode == "arith.floordiv":

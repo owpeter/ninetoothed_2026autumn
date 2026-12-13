@@ -458,3 +458,22 @@ def test_opt_in_dot_accumulator_on_matching_fp32_loop_carry():
     for invalid in (0, 1, None, "yes"):
         with pytest.raises(ValueError, match="boolean"):
             code("bfloat16", invalid)
+
+
+def test_static_and_dynamic_source_block_bounds_stay_distinct():
+    def application(data, output):
+        row = output.offsets(0)
+        col = output.offsets(1)
+        result = ntl.zeros(output.shape, dtype=ntl.int32)
+        for i in range(data.source.shape[1] // data.shape[0]):
+            result = ntl.where(col == i, (row + 1).to(ntl.int32), result)
+        output = result
+
+    def code(size):
+        args = (Tensor(shape=(None, size), dtype="float32"), Tensor(shape=(None, 4), dtype="int32"))
+        return lower(picks_arrangement, application, args, backend="triton", pipeline=pipeline(),
+                     pass_options={PASS: {"static_loop_limit": 8}}).primary_source
+
+    assert "tl.static_range(0, 4, 1)" in code(64)
+    assert "tl.static_range" not in code(None)
+    assert "tl.static_range" not in code(256)
