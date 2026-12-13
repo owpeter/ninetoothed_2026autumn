@@ -477,3 +477,72 @@ def test_static_and_dynamic_source_block_bounds_stay_distinct():
     assert "tl.static_range(0, 4, 1)" in code(64)
     assert "tl.static_range" not in code(None)
     assert "tl.static_range" not in code(256)
+
+
+def test_statically_proved_load_masks_are_opt_in():
+    def arrangement(data, out):
+        return data, out.tile((16,))
+
+    def application(data, out):
+        index = out.offsets(0)
+        out = data.source[index] + 1.0
+
+    def code(n, opt):
+        args = tuple(Tensor(shape=(n,), dtype="float32") for _ in range(2))
+        return lower(arrangement, application, args, backend="triton", pipeline=pipeline(),
+                     pass_options={PASS: {"elide_static_masks": opt}}).primary_source
+
+    def guarded(source):
+        import ast
+        calls = [call for call in ast.walk(ast.parse(source)) if isinstance(call, ast.Call)
+                 and isinstance(call.func, ast.Attribute) and call.func.attr == "load"]
+        guards = {any(k.arg == "mask" for k in call.keywords) for call in calls}
+        assert len(guards) == 1
+        return guards.pop()
+
+    assert guarded(code(32, False))
+    assert not guarded(code(32, True))
+    assert guarded(code(31, True))
+    assert guarded(code(None, True))
+    for invalid in (0, 1, None, "true"):
+        with pytest.raises(ValueError, match="boolean"):
+            code(32, invalid)
+
+
+def test_range_proof_declines_nonuniform_and_overflowing_indices():
+    from ninetoothed.backends.emitters.triton_bounds import elide_static_load_masks
+
+    def emit(expr, grid="4"):
+        source = (f"i = {expr}\n"
+                  "x = tl.load(ptr + i, mask=(i >= 0) & (i < 64), other=0.0)\n"
+                  "tl.store(out + i, x, mask=(i < 64))")
+        return elide_static_load_masks(source, grid).splitlines()
+
+    full = "tl.program_id(0) * 16 + tl.arange(0, 16)"
+    rewritten = emit(full)
+    assert "mask=" not in rewritten[1] and "other=" not in rewritten[1]
+    assert "mask=" in rewritten[2]
+    for value in (full + " + 1", full + " - 1", "tl.load(ids)",
+                  "tl.program_id(1) % 16", "(tl.program_id(0) * 1073741824) % 32",
+                  "(tl.program_id(0) - 1) % 32", "tl.arange(0, 16) // 0", "tl.arange(0, 64) * scale"):
+        assert "mask=" in emit(value)[1]
+    for grid in ("5", "n", "-1", "0", "1 << 36"):
+        assert "mask=" in emit(full, grid)[1]
+
+
+def test_range_proof_handles_static_loops_but_drops_carried_facts():
+    from ninetoothed.backends.emitters.triton_bounds import elide_static_load_masks
+
+    text = """j = 0
+for step in tl.static_range(0, 4, 1):
+    k = step * 16 + tl.arange(0, 16)
+    a = tl.load(ptr + k, mask=(k >= 0) & (k < 64), other=0)
+    b = tl.load(ptr + j, mask=(j >= 0) & (j < 64), other=0)
+    j = j + 32
+c = tl.load(ptr + j, mask=(j >= 0) & (j < 64), other=0)"""
+    code = elide_static_load_masks(text, "16")
+    assert "a = tl.load(ptr + k)" in code
+    assert code.count("mask=") == 2
+    assert elide_static_load_masks(text.replace("static_range", "range"), "16").count("mask=") == 3
+    assert elide_static_load_masks(text.replace("0, 4, 1", "0, 5, 1"), "16") == text.replace(
+        "0, 4, 1", "0, 5, 1")

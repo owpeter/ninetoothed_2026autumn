@@ -716,6 +716,10 @@ class TritonTarget(EmitterTarget):
             launch_grid = f"({program_count},)"
 
         if not uses_grid_stride_loop:
+            if context.block_program and schedule.get("indexed_recurrence", {}).get("elide_static_masks"):
+                from .triton_bounds import elide_static_load_masks
+
+                body = elide_static_load_masks(body, context.grid_total)
             kernel_body = (
                 f"{self.offsets_name} = {offsets}\n"
                 f"{self.index_name} = {self.offsets_name}\n"

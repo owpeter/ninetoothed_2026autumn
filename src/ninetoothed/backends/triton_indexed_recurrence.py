@@ -9,6 +9,7 @@ Three-dimensional gather / reduction tiles require an explicit
 Small literal loops can opt into Triton unrolling with static_loop_limit.
 The optional fuse_dot_accumulator contracts a single-use block dot plus
 its FP32 carry. This changes floating-point rounding and defaults to off.
+Set elide_static_masks to prove full tiles on a fixed program grid.
 """
 from collections import Counter
 from dataclasses import replace
@@ -28,7 +29,7 @@ class TritonIndexedRecurrence(Pass):
     def run(self, program, context):
         options = dict(context.pass_options.get(self.name, {}))
         unknown = options.keys() - {"max_block_elements", "max_block_rank", "static_loop_limit",
-                                    "fuse_dot_accumulator"}
+                                    "fuse_dot_accumulator", "elide_static_masks"}
         if unknown:
             raise ValueError(f"Unknown indexed recurrence options: {sorted(unknown)}.")
         max_block_elements = options.get("max_block_elements", 4096)
@@ -41,6 +42,9 @@ class TritonIndexedRecurrence(Pass):
         fuse_dot = options.get("fuse_dot_accumulator", False)
         if type(fuse_dot) is not bool:
             raise ValueError("Indexed recurrence fuse_dot_accumulator must be a boolean.")
+        elide_masks = options.get("elide_static_masks", False)
+        if type(elide_masks) is not bool:
+            raise ValueError("Indexed recurrence elide_static_masks must be a boolean.")
         max_block_rank = options.get("max_block_rank", 2)
         if type(max_block_rank) is not int or max_block_rank not in (2, 3):
             raise ValueError("Indexed recurrence max_block_rank must be 2 or 3.")
@@ -123,6 +127,8 @@ class TritonIndexedRecurrence(Pass):
         fused = tuple(name for name, dot in candidates.items() if uses[dot] == 1)
         if fused:
             schedule["indexed_recurrence"]["dot_accumulators"] = fused
+        if elide_masks:
+            schedule["indexed_recurrence"]["elide_static_masks"] = True
         if static_loop_limit:
             schedule["indexed_recurrence"]["static_loop_limit"] = static_loop_limit
         if max_block_rank != 2:
