@@ -718,3 +718,64 @@ def test_indexed_bitcast_preserves_payloads(device):
     out = torch.empty_like(bits)
     kernel(bits.view(torch.float32), out.view(torch.float32))
     assert torch.equal(bits, out)
+
+
+def test_local_mask_proofs_do_not_assume_dynamic_grid_extent():
+    from ninetoothed.backends.emitters.triton_bounds import elide_static_load_masks
+
+    text = """row = tl.program_id(0)
+block = 32
+steps = 2048 // block
+idx = row * 32 + tl.arange(0, 32)
+lane = idx & 31
+expert = tl.load(ids + row, mask=(row < n), other=-1) & 511
+carried = 0
+for step in range(0, steps, 1):
+    k = lane + step * block
+    w = tl.load(weights + expert * 2048 + k, mask=(expert >= 0) & (expert < 512) & (k >= 0) & (k < 2048), other=0)
+    x = tl.load(inputs + idx, mask=(idx >= 0) & (idx < 2048), other=0)
+    p = tl.load(outputs + carried, mask=(carried >= 0) & (carried < 2048), other=0)
+    carried = carried + 64
+    tl.store(outputs + k, w, mask=k < 2048)"""
+    def rewrite(lo="0", hi="steps", inc="1"):
+        body = text.replace("range(0, steps, 1)", f"range({lo}, {hi}, {inc})")
+        return elide_static_load_masks(body, "(tokens + 15) // 16")
+
+    result = rewrite()
+    assert "w = tl.load(weights + expert * 2048 + k)" in result
+    assert result.count("mask=") == 4
+    for bounds in [("-1", "steps", "1"), ("0", "steps+1", "1"), ("0", "n", "1"),
+                   ("0", "steps", "2"), ("0", "steps", "stride"), ("0", "steps", "0")]:
+        assert rewrite(*bounds).count("mask=") == 5
+    assert elide_static_load_masks(text.replace("idx & 31", "idx"), "n").count("mask=") == 5
+
+
+def test_shared_indexed_dot_panel_loads_once():
+    def arrange(x, w, out):
+        return x.tile((16, 32)), w, out.tile((16, 64))
+
+    def application(x, w, out):
+        rows = out.offsets(0)
+        cols = out.offsets(1) & 63
+        key = x.offsets(1) & 31
+        gate = ntl.zeros(out.shape, dtype=ntl.float32)
+        up = ntl.zeros(out.shape, dtype=ntl.float32)
+        for j in range(4):
+            k = key + j * 32
+            block = x.source[rows[:, None], k[None, :]]
+            gate = gate + ntl.dot(block, w.source[cols[None, :], k[:, None]])
+            up = up + ntl.dot(block, w.source[64 + cols[None, :], k[:, None]])
+        out = gate * up
+
+    args = (Tensor(shape=(None, 128), dtype="bfloat16"), Tensor(shape=(128, 128), dtype="bfloat16"),
+            Tensor(shape=(None, 64), dtype="float32"))
+    source = lower(arrange, application, args, backend="triton", pipeline=pipeline(),
+                   pass_options={PASS: {"elide_static_masks": True, "fuse_dot_accumulator": True}}).primary_source
+    assert source.count("tl.load(x +") == source.count("tl.store(out +")
+    assert source.count("tl.load(w +") == 2 * source.count("tl.load(x +")
+    assert source.count("tl.dot(") == source.count(", acc=") == source.count("tl.load(w +")
+    for line in source.splitlines():
+        if "tl.load(x +" in line:
+            assert "mask=" in line
+        if "tl.load(w +" in line:
+            assert "mask=" not in line

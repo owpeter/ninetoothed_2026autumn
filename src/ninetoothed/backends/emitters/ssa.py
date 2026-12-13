@@ -1746,8 +1746,26 @@ def _emit_linalg_dot(
             return result
 
     if ctx.block_program and len(lhs_axes) == 2 and len(rhs_axes) == 2:
-        lhs_value = _emit_element(lhs, ctx.target.block_coords(lhs_axes), ctx)
-        rhs_value = _emit_element(rhs, ctx.target.block_coords(rhs_axes), ctx)
+        indexed = ctx.program.metadata.get("schedule", {}).get("indexed_recurrence", {})
+
+        def operand(name, axes):
+            producer = ctx.operations.get(name)
+            if (
+                indexed.get("enabled")
+                and producer is not None
+                and producer.opcode == "tensor.extract"
+                and producer.attrs.get("source")
+                and producer.operands[0] in ctx.tensor_infos
+                and len(producer.operands) - 1
+                == len(_source_axes(ctx.tensor_infos[producer.operands[0]], fallback=()))
+            ):
+                # A fully indexed panel has its own coordinates. Memoize
+                # it when two contractions consume the same SSA load.
+                return _emit_value(name, ctx)
+            return _emit_element(name, ctx.target.block_coords(axes), ctx)
+
+        lhs_value = operand(lhs, lhs_axes)
+        rhs_value = operand(rhs, rhs_axes)
         args = ctx.target.coerce_dot_args(op, (lhs_value, rhs_value), ctx)
 
         if accumulator is not None:

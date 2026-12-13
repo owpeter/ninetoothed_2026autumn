@@ -1,7 +1,7 @@
 """Conservative interval proofs for static Triton source loads.
 
-Used only on emitted, explicitly indexed blocks with a constant launch size.
-Unknown values, casts, negative operands and possible int32 overflow keep
+Used only on emitted, explicitly indexed blocks. Local facts can be
+independent of the launch size. Unknown values, casts, negative operands and possible int32 overflow keep
 their masks. Never use the padded tile extent as the source tensor size.
 """
 
@@ -104,9 +104,18 @@ def _rewrite(statements, known):
             if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store):
                 known.pop(name.id, None)
         if (isinstance(stmt, ast.For) and isinstance(stmt.target, ast.Name)
-                and _triton(stmt.iter, "static_range") and not stmt.iter.keywords
+                and isinstance(stmt.iter, ast.Call) and not stmt.iter.keywords
                 and len(stmt.iter.args) == 3):
+            static = _triton(stmt.iter, "static_range")
+            ordinary = isinstance(stmt.iter.func, ast.Name) and stmt.iter.func.id == "range"
+            if not (static or ordinary):
+                continue
             start, stop, step = [_interval(a, known) for a in stmt.iter.args]
+            # Normal Triton loops do not require unrolling. Only prove
+            # unit increments and exact nonnegative compile-time bounds.
+            if ordinary and (step != (1, 1) or not start or not stop
+                             or start[0] != start[1] or stop[0] != stop[1]):
+                continue
             if start and stop and step and step[0] > 0 and start[0] < stop[1]:
                 nested = dict(known)
                 nested[stmt.target.id] = (start[0], stop[1] - 1)
@@ -118,11 +127,12 @@ def elide_static_load_masks(body, grid_total):
     """Simplify proven full-tile loads. Stores and uncertain loads stay guarded."""
     try:
         size = _interval(ast.parse(str(grid_total), mode="eval").body, {})
-        if not size or size[0] != size[1] or size[0] <= 0:
-            return body
         tree = ast.parse(body)
     except (SyntaxError, ValueError, RecursionError):
         return body
-    if _rewrite(tree.body, {None: (0, size[0] - 1)}):
+    # A dynamic launch gives no useful bound for program_id. Fixed
+    # feature lanes and bounded bit selections still admit local proofs.
+    known = {None: (0, size[0] - 1)} if size and size[0] == size[1] and size[0] > 0 else {}
+    if _rewrite(tree.body, known):
         return ast.unparse(tree)
     return body

@@ -9,7 +9,8 @@ Three-dimensional gather / reduction tiles require an explicit
 Small literal loops can opt into Triton unrolling with static_loop_limit.
 The optional fuse_dot_accumulator contracts a single-use block dot plus
 its FP32 carry. This changes floating-point rounding and defaults to off.
-Set elide_static_masks to prove full tiles on a fixed program grid.
+Set elide_static_masks to prove full tiles. Dynamic launches only use
+local bounds that do not rely on the grid size.
 """
 from collections import Counter
 from dataclasses import replace
