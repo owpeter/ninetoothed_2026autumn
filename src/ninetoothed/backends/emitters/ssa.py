@@ -3516,11 +3516,36 @@ def _loop_initializer_dtype(initial_name: str, ctx: _EmitContext) -> str:
     return ctx.target.value_dtype(_resolve_dtype(initial_name, ctx).sample)
 
 
+def _constant_block_bound(name: str, ctx: _EmitContext, depth=0) -> int | None:
+    """Resolve a static tile trip count without evaluating arbitrary index expressions."""
+    op = ctx.operations.get(name)
+    if op is None or depth >= 8:
+        return None
+    if op.opcode == "arith.constant":
+        value = op.attrs.get("value")
+        return value if type(value) is int and 0 <= value < 2**31 else None
+    if op.opcode == "shape.dim" and not op.attrs.get("source"):
+        tensor = op.operands[0]
+        if tensor in ctx.tensor_infos:
+            size = _static_integer(_shape_dim(_value_axes(tensor, ctx), op.attrs.get("dim", 0)))
+            if size is not None and 0 < size < 2**31:
+                return size
+    if op.opcode == "arith.floordiv":
+        a, b = (_constant_block_bound(key, ctx, depth + 1) for key in op.operands)
+        if a is not None and b:
+            return a // b
+    return None
+
+
 def _emit_loop_bound(name: str, ctx: _EmitContext) -> str:
     op = ctx.operations.get(name)
 
     if op is not None and op.opcode == "arith.constant":
         return ctx.target.literal(op.attrs.get("value"))
+    if ctx.block_program and getattr(ctx.target, "static_loop_limit", 0):
+        value = _constant_block_bound(name, ctx)
+        if value is not None:
+            return ctx.target.literal(value)
     return _emit_value(name, ctx)
 
 

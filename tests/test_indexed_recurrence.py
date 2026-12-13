@@ -395,3 +395,21 @@ def test_first_argmax_requires_vector_axis():
             lower(picks_arrangement, app, picks_args(), backend="triton", pipeline=pipeline())
     code = lower(picks_arrangement, negative, picks_args(), backend="triton", pipeline=pipeline())
     assert "tl.argmax(" in code.primary_source and "axis=0, tie_break_left=True" in code.primary_source
+
+
+def test_static_trip_count_from_tile_divisions():
+    def quotient(data, output):
+        row = output.offsets(0)
+        col = output.offsets(1)
+        result = ntl.zeros(output.shape, dtype=ntl.int32)
+        for i in range(128 // 2 // data.shape[0]):
+            result = ntl.where(col == i, (row + 1).to(ntl.int32), result)
+        output = result
+
+    def code(limit):
+        return lower(picks_arrangement, quotient, picks_args(), backend="triton", pipeline=pipeline(),
+                     pass_options={PASS: {"static_loop_limit": limit}}).primary_source
+
+    assert "tl.static_range(0, 4, 1)" in code(4)
+    assert "tl.static_range" not in code(3)
+    assert "tl.static_range" not in code(0)
