@@ -5,6 +5,7 @@ import ninetoothed.language as ntl
 from ninetoothed import Tensor
 from ninetoothed.compiler import lower, make
 from ninetoothed.compiler.passes import default_spec
+from ninetoothed.errors import LoweringError
 from tests.utils import get_available_devices
 
 
@@ -310,3 +311,87 @@ def test_indexed_offsets_argument_is_not_rebound_in_prologue():
     assert not writes & public
     assert {"__nt_index", "__nt_offsets_1", "__nt_mask"} <= writes
     assert "tl.load(offsets +" in artifact.primary_source
+
+
+def picks_arrangement(data, output):
+    data = data.tile((1, 16))
+    data.dtype = data.dtype.squeeze(0)
+    output = output.tile((1, 4))
+    output.dtype = output.dtype.squeeze(0)
+    return data, output
+
+
+def picks_application(data, output):
+    row = output.offsets(0)
+    col = output.offsets(1)
+    index = data.offsets(1) % 16
+    v = data.source[row, index].to(ntl.float32)
+    result = ntl.zeros(output.shape, dtype=ntl.int32)
+    for j in range(4):
+        winner = ntl.argmax(v, axis=0)
+        v = ntl.where(winner == index, -1.0, v)
+        result = ntl.where(col == j, winner, result)
+    output = result
+
+
+def picks_args():
+    return Tensor(shape=(None, 16), dtype="float32"), Tensor(shape=(None, 4), dtype="int32")
+
+
+def test_indexed_first_argmax_and_bounded_static_loop():
+    def source(limit):
+        return lower(picks_arrangement, picks_application, picks_args(), backend="triton", pipeline=pipeline(),
+                     pass_options={PASS: {"static_loop_limit": limit}}).primary_source
+
+    code = source(4)
+    assert "tl.argmax(" in code and "tie_break_left=True" in code
+    assert "tl.static_range(0, 4, 1)" in code
+    assert "tl.static_range" not in source(3)
+    assert "tl.static_range" not in source(0)
+    for limit in (True, -1, 17, 1.5):
+        with pytest.raises(ValueError, match="static_loop_limit"):
+            source(limit)
+    dynamic = lower(arrangement, application, args(), backend="triton", pipeline=pipeline(),
+                    pass_options={PASS: {"static_loop_limit": 16}})
+    assert "tl.static_range" not in dynamic.primary_source
+
+
+@pytest.mark.parametrize("device", get_available_devices())
+@pytest.mark.parametrize("limit", (0, 4))
+def test_indexed_first_argmax_ties(device, limit):
+    kernel = make(picks_arrangement, picks_application, picks_args(), backend="triton", pipeline=pipeline(),
+                  pass_options={PASS: {"static_loop_limit": limit}}, num_warps=1, num_stages=1, max_num_configs=1)
+    data = torch.zeros((3, 16), device=device)
+    data[1, ::3] = 1
+    data[2, [15, 14, 1]] = 5
+    result = torch.full((3, 4), -1, dtype=torch.int32, device=device)
+    kernel(data, result)
+    assert result.tolist() == [[0, 1, 2, 3], [0, 3, 6, 9], [1, 14, 15, 0]]
+
+
+def test_first_argmax_requires_vector_axis():
+    def implicit(data, output):
+        row = output.offsets(0)
+        v = data.source[row, data.offsets(1) % 16]
+        output = ntl.argmax(v) + output.offsets(1)
+
+    def invalid(data, output):
+        row = output.offsets(0)
+        v = data.source[row, data.offsets(1) % 16]
+        output = ntl.argmax(v, axis=1) + output.offsets(1)
+
+    def matrix(data, output):
+        row = output.offsets(0)
+        v = data.source[row, data.offsets(1) % 16]
+        output = ntl.argmax(v[None, :], axis=0) + output.offsets(1)
+
+    def negative(data, output):
+        row = output.offsets(0)
+        v = data.source[row, data.offsets(1) % 16]
+        output = ntl.argmax(v, dim=-1) + output.offsets(1)
+
+    for app in (implicit, invalid, matrix):
+        with pytest.raises(LoweringError, match="argmax requires"):
+            lower(picks_arrangement, app, picks_args(), backend="triton", pipeline=pipeline())
+    code = lower(picks_arrangement, negative, picks_args(), backend="triton", pipeline=pipeline())
+    assert "tl.argmax(" in code.primary_source and "axis=0, tie_break_left=True" in code.primary_source

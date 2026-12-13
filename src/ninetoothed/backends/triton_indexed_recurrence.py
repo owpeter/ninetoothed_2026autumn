@@ -6,6 +6,7 @@ static shapes. ``pass_options`` may explicitly raise ``max_block_elements``
 from 4096 up to a hard limit of 65536 for larger tensor-core tiles.
 Three-dimensional gather / reduction tiles require an explicit
 ``max_block_rank=3``. The element budget still applies to every intermediate.
+Small literal loops can opt into Triton unrolling with static_loop_limit.
 This leaves the existing inferred reduction schedules intact.
 """
 from dataclasses import replace
@@ -24,13 +25,16 @@ class TritonIndexedRecurrence(Pass):
 
     def run(self, program, context):
         options = dict(context.pass_options.get(self.name, {}))
-        unknown = options.keys() - {"max_block_elements", "max_block_rank"}
+        unknown = options.keys() - {"max_block_elements", "max_block_rank", "static_loop_limit"}
         if unknown:
             raise ValueError(f"Unknown indexed recurrence options: {sorted(unknown)}.")
         max_block_elements = options.get("max_block_elements", 4096)
         if (isinstance(max_block_elements, bool) or not isinstance(max_block_elements, int)
                 or not 1 <= max_block_elements <= 65536):
             raise ValueError("Indexed recurrence max_block_elements must be an integer in [1, 65536].")
+        static_loop_limit = options.get("static_loop_limit", 0)
+        if type(static_loop_limit) is not int or not 0 <= static_loop_limit <= 16:
+            raise ValueError("Indexed recurrence static_loop_limit must be an integer in [0, 16].")
         max_block_rank = options.get("max_block_rank", 2)
         if type(max_block_rank) is not int or max_block_rank not in (2, 3):
             raise ValueError("Indexed recurrence max_block_rank must be 2 or 3.")
@@ -90,6 +94,8 @@ class TritonIndexedRecurrence(Pass):
             raise ValueError("Indexed recurrence needs a matching terminal tile.")
         schedule = dict(program.metadata.get("schedule", {}))
         schedule["indexed_recurrence"] = {"enabled": True, "anchor": anchor, "max_block_elements": max_block_elements}
+        if static_loop_limit:
+            schedule["indexed_recurrence"]["static_loop_limit"] = static_loop_limit
         if max_block_rank != 2:
             schedule["indexed_recurrence"]["max_block_rank"] = max_block_rank
         return replace(program, metadata=dict(program.metadata) | {"schedule": schedule})

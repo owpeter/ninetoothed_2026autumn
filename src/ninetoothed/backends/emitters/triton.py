@@ -60,11 +60,14 @@ class TritonTarget(EmitterTarget):
     source_route: str = "ssa-unified-triton-emitter"
     vector_value_semantics: bool = True
     max_vector_numel: int | None = 1 << 20
+    static_loop_limit: int = 0
 
     def program_id(self, axis: int = 0) -> str:
         return f"tl.program_id({axis})"
 
     def vector_reduce(self, operator: str, operand: str, axis: int) -> str:
+        if operator == "argmax":
+            return f"tl.argmax({operand}, axis=0, tie_break_left=True)"
         return f"tl.{operator}({operand}, axis={axis})"
 
     def dtype_sample(self, dtype: str) -> str:
@@ -303,6 +306,12 @@ class TritonTarget(EmitterTarget):
         return f"{name} = {expr}"
 
     def loop_header(self, var, lower, upper, step):
+        # Static ranges change the induction variable to a compile-time
+        # constant. Keep symbolic bounds, large loops and empty loops dynamic.
+        if self.static_loop_limit and all(re.fullmatch(r"-?\d+", str(x)) for x in (lower, upper, step)):
+            distance, stride = int(upper) - int(lower), int(step)
+            if stride > 0 and 0 < distance <= stride * self.static_loop_limit:
+                return f"for {var} in tl.static_range({lower}, {upper}, {step}):"
         return f"for {var} in range({lower}, {upper}, {step}):"
 
     def reduce_update(self, operator, acc, term):
@@ -763,7 +772,10 @@ TARGET = TritonTarget()
 
 
 def emit(kernel: Kernel):
-    return common.emit(kernel, TARGET)
+    schedule = kernel.ssa.metadata.get("schedule", {}) if kernel.ssa else {}
+    limit = schedule.get("indexed_recurrence", {}).get("static_loop_limit", 0)
+    target = replace(TARGET, static_loop_limit=limit) if limit else TARGET
+    return common.emit(kernel, target)
 
 
 __all__ = ["TARGET", "TritonTarget", "emit"]

@@ -1583,7 +1583,13 @@ class _ApplicationSSABuilder:
                     return operands[1]
                 return reduced
 
-        if name not in {"sum", "max", "min"}:
+        if name == "argmax" and not (
+            (len(node.args) == 2 and not node.keywords)
+            or (len(node.args) == 1 and len(node.keywords) == 1 and node.keywords[0].arg in {"axis", "dim"})
+        ):
+            raise _lowering_error(node, "argmax requires one vector and an explicit axis")
+
+        if name not in {"sum", "max", "min", "argmax"}:
             return None
 
         if not operands:

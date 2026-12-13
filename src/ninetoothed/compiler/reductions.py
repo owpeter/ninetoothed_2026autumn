@@ -16,7 +16,7 @@ _ELEMENTWISE_USERS = frozenset(
         "tensor.view",
     }
 )
-_SUPPORTED_REDUCTIONS = frozenset({"reduce.sum", "reduce.max", "reduce.min"})
+_SUPPORTED_REDUCTIONS = frozenset({"reduce.sum", "reduce.max", "reduce.min", "reduce.argmax"})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -127,6 +127,10 @@ def analyze_reductions(program: ssa.Program, tensors=()) -> Mapping[str, Any]:
                 and str(operand_type.shape[0]) == "1"
             ),
         )
+        if operation.opcode == "reduce.argmax":
+            # The first-index implementation needs the entire vector in one
+            # indexed block. A scalar or distributed value-only tree is unsafe.
+            rejection = "argmax requires an indexed vector block"
         domains.append(domain)
 
         if rejection is not None:

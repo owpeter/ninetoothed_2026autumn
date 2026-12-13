@@ -252,6 +252,10 @@ def _next_dtype_shape(type_: ssa.Type) -> tuple[str, ...] | None:
 def _reduce_type(
     type_: ssa.Type, axis: Any, *, operator: str, strict: bool
 ) -> ssa.Type:
+    if operator == "argmax":
+        if type_.kind != "tensor" or len(type_.shape) != 1 or type(axis) is not int or axis not in (0, -1):
+            raise LoweringError("argmax requires a vector with axis 0 or -1.")
+        return ssa.Type(kind="scalar", dtype="int32")
     if operator == "sum":
         promoted_dtype = {
             "bool": "uint32",

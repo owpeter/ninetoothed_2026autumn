@@ -448,7 +448,7 @@ for _name in (
 for _name in ("atan2", "pow", "rand"):
     register_operation(f"math.{_name}", operands=2)
 
-for _name in ("sum", "max", "min"):
+for _name in ("sum", "max", "min", "argmax"):
     register_operation(f"reduce.{_name}", operands=1)
 
 for _opcode, _arity in {

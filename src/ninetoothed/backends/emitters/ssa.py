@@ -1286,6 +1286,11 @@ def _emit_value(name: str, ctx: _EmitContext) -> str:
         return dtype_condition
 
     if op.opcode.startswith("reduce."):
+        if op.opcode == "reduce.argmax" and not (
+            ctx.block_program
+            and ctx.program.metadata.get("schedule", {}).get("indexed_recurrence", {}).get("enabled")
+        ):
+            raise ValueError("First-index argmax requires a Triton indexed recurrence block.")
         operand_type = ctx.value_types.get(op.operands[0]) if op.operands else None
 
         if operand_type is not None and operand_type.kind == "scalar":
