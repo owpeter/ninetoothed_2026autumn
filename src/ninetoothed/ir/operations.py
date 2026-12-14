@@ -84,6 +84,7 @@ def verify_operation_types(
         _math_result_type,
         _matmul_type,
         _narrow_type,
+        _reshape_type,
         _offset_type,
         _reduce_type,
         _select_type,
@@ -215,6 +216,13 @@ def verify_operation_types(
         )
     elif code == "linalg.transpose":
         expected = _transpose_type(values[0].type)
+    elif code == "tensor.reshape":
+        if set(operation.attrs) != {"shape"}:
+            raise ssa.VerificationError(f"Invalid reshape attributes at {location}.")
+        try:
+            expected = _reshape_type(values[0].type, operation.attrs["shape"])
+        except ValueError as exc:
+            raise ssa.VerificationError(f"Invalid reshape at {location}: {exc}") from exc
     elif code == "tensor.narrow":
         if set(operation.attrs) != {"dim", "start", "length"}:
             raise ssa.VerificationError(f"Invalid narrow attributes at {location}.")
@@ -478,6 +486,7 @@ for _opcode, _arity in {
     "tensor.extract": (2, None),
     "tensor.cast": (1, 2),
     "tensor.narrow": 1,
+    "tensor.reshape": 1,
     "tensor.bitcast": 1,
     "tensor.zeros": (0, 1),
     "tensor.empty": (0, 1),

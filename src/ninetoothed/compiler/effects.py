@@ -67,6 +67,7 @@ def pure_expression(operation):
             "tensor.cast",
             "tensor.bitcast",
             "tensor.narrow",
+            "tensor.reshape",
             "tensor.extract",
             "tensor.view",
             "tensor.zeros",

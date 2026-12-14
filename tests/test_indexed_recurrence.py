@@ -942,3 +942,51 @@ def test_indexed_narrow_column_values(device):
     out = torch.empty((16, 32), dtype=data.dtype, device=device)
     kernel(data, out)
     assert torch.equal(out, data[:, :32] - data[:, 32:])
+
+
+def _reshape_groups(data, out):
+    block = data.source[data.offsets(0)[:, None], data.offsets(1)[None, :]]
+    flat = ntl.reshape(block, (1024,))
+    stripes = ntl.reshape(flat, (32, 32))
+    out = ntl.narrow(stripes, 0, 0, 16)
+
+
+def test_indexed_reshape_preserves_size_and_uses_local_values():
+    source = lower(_narrow_arrange, _reshape_groups, _narrow_args(), backend="triton",
+                   pipeline=pipeline()).primary_source
+    assert "tl.reshape(" in source and "(1024,)" in source and "(32, 32)" in source
+    def only_reshape(data, out):
+        tile = data.source[data.offsets(0)[:, None], data.offsets(1)[None, :]]
+        out = ntl.reshape(tile, (16, 64))
+
+    def identity_tiles(data, out):
+        return data.tile((16, 64)), out.tile((16, 64))
+
+    with pytest.raises((ValueError, LoweringError), match="reshape"):
+        lower(identity_tiles, only_reshape, (_narrow_args()[0], _narrow_args()[0]), backend="triton")
+
+    def shorter(data, out):
+        tile = data.source[data.offsets(0)[:, None], data.offsets(1)[None, :]]
+        out = ntl.reshape(tile, (16, 32))
+
+    def invalid(data, out):
+        tile = data.source[data.offsets(0)[:, None], data.offsets(1)[None, :]]
+        out = ntl.reshape(tile, (True, 1024))
+
+    def inferred(data, out):
+        tile = data.source[data.offsets(0)[:, None], data.offsets(1)[None, :]]
+        out = ntl.reshape(tile, (data.offsets(1), 16))
+
+    for fn in (shorter, invalid, inferred):
+        with pytest.raises(LoweringError, match="reshape"):
+            lower(_narrow_arrange, fn, _narrow_args(), backend="triton", pipeline=pipeline())
+
+
+@pytest.mark.parametrize("device", get_available_devices())
+def test_indexed_reshape_group_values(device):
+    kernel = make(_narrow_arrange, _reshape_groups, _narrow_args(), backend="triton",
+                  pipeline=pipeline(), num_warps=1, num_stages=1, max_num_configs=1)
+    data = torch.arange(1024, device=device, dtype=torch.float32).reshape(16, 64)
+    out = torch.empty((16, 32), dtype=data.dtype, device=device)
+    kernel(data, out)
+    assert torch.equal(out, data.reshape(32, 32)[:16])

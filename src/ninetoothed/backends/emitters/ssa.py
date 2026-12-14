@@ -1609,6 +1609,18 @@ def _operation_expr(op: ssa.Operation, ctx: _EmitContext) -> str:
             value_coords=value_coords,
         )
 
+    if opcode == "tensor.reshape":
+        if not (
+            ctx.block_program
+            and ctx.target.vector_value_semantics
+            and ctx.program.metadata.get("schedule", {}).get("indexed_recurrence", {}).get("enabled")
+        ):
+            raise ValueError("reshape requires a Triton indexed recurrence block.")
+        # Default tl.reshape order is stable. In particular the first index
+        # of a tie must remain the first one after any local reshaping.
+        value = _emit_value(op.operands[0], ctx)
+        return f"tl.reshape({value}, {tuple(op.attrs['shape'])})"
+
     if opcode == "tensor.narrow":
         if not (
             ctx.block_program
@@ -2559,7 +2571,7 @@ def _dtype_source(name: str, ctx: _EmitContext) -> _ValueType:
             dtype=declared.dtype, sample=target.dtype_sample(declared.dtype)
         )
 
-    if opcode in {"tensor.view", "tensor.extract", "tensor.narrow", "linalg.transpose"}:
+    if opcode in {"tensor.view", "tensor.extract", "tensor.narrow", "tensor.reshape", "linalg.transpose"}:
         return _resolve_dtype(op.operands[0], ctx)
 
     if opcode == "tensor.cast":

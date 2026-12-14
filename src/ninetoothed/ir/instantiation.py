@@ -257,6 +257,7 @@ def _dtype(operation, operands, visible, result, conditions):
         "tensor.view",
         "tensor.extract",
         "tensor.narrow",
+        "tensor.reshape",
         "linalg.transpose",
     }:
         return operands[0].type.dtype

@@ -1,6 +1,7 @@
 """Shared shape and dtype rules for frontend lowering and IR instantiation."""
 
 import ast
+import math
 import re
 from dataclasses import replace
 from typing import Any
@@ -672,6 +673,18 @@ def _bool_type(lhs: ssa.Value, rhs: ssa.Value | None = None) -> ssa.Type:
     return ssa.Type(kind="scalar", dtype="bool")
 
 
+def _reshape_type(value: ssa.Type, shape: tuple[int, ...]) -> ssa.Type:
+    """Reshape a register tile in row-major order. Never reinterpret a pointer."""
+    if (value.kind != "tensor" or not value.shape
+            or not all(re.fullmatch(r"[1-9][0-9]*", str(n)) for n in value.shape)
+            or not isinstance(shape, (list, tuple)) or not shape
+            or any(type(n) is not int or n <= 0 or n & (n - 1) for n in shape)):
+        raise ValueError("reshape needs a static tile and positive power-of-two extents.")
+    if math.prod(shape) != math.prod(int(n) for n in value.shape):
+        raise ValueError("reshape must preserve the number of elements.")
+    return ssa.Type(kind="tensor", shape=tuple(str(n) for n in shape), dtype=value.dtype)
+
+
 def _narrow_type(value: ssa.Type, dim: int, start: int, length: int) -> ssa.Type:
     """A contiguous half of a matrix tile, without an extra memory view."""
     if (value.kind != "tensor" or len(value.shape) != 2
@@ -714,5 +727,6 @@ __all__ = [
     "_cast_type",
     "_bool_type",
     "_narrow_type",
+    "_reshape_type",
     "_transpose_type",
 ]

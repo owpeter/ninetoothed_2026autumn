@@ -26,6 +26,7 @@ from ninetoothed.ir.type_inference import (
     _math_result_type,
     _matmul_type,
     _narrow_type,
+    _reshape_type,
     _next_dtype_shape,
     _offset_type,
     _reduce_type,
@@ -1181,6 +1182,26 @@ class _ApplicationSSABuilder:
 
         name = _call_leaf_name(node.func)
 
+        if name == "reshape":
+            if (len(node.args) != 2 or node.keywords
+                    or not isinstance(node.args[1], (ast.Tuple, ast.List))
+                    or not all(isinstance(arg, ast.Constant) and type(arg.value) is int
+                               for arg in node.args[1].elts)):
+                raise _lowering_error(node, "reshape requires a tile and a literal shape")
+            value = self._lower_expr(node.args[0], operations, env)
+            shape = tuple(arg.value for arg in node.args[1].elts)
+            try:
+                result_type = _reshape_type(value.type, shape)
+            except ValueError as exc:
+                raise _lowering_error(node, str(exc)) from exc
+            return self._emit(
+                operations,
+                "tensor.reshape",
+                operands=(value.name,),
+                attrs={"shape": shape},
+                result_type=result_type,
+            )
+
         if name == "narrow":
             if (len(node.args) != 4 or node.keywords
                     or not all(isinstance(arg, ast.Constant) and type(arg.value) is int
@@ -1917,7 +1938,7 @@ class _ApplicationSSABuilder:
                 if result.type.dtype is not None:
                     self.precise_dtypes[result.name] = result.type.dtype
 
-        if opcode in {"tensor.view", "tensor.extract", "tensor.narrow", "linalg.transpose"} and operands:
+        if opcode in {"tensor.view", "tensor.extract", "tensor.narrow", "tensor.reshape", "linalg.transpose"} and operands:
             # These operations preserve the source's element dtype.
             source = operands[0]
 
